@@ -35,6 +35,7 @@ To get an app icon, use your browser's "Add to Home Screen".
 | Right-click a Redstone Link that receives | Add a switch on its frequency |
 | Right-click a Redstone Link that sends | Add a sensor that shows its signal |
 | Right-click a Stock Link or Stock Ticker | Add its network's stock list |
+| Right-click a placed Clipboard | Add its addresses, to pick from when you order |
 | Right-click anywhere else | Get a code to link a phone |
 | Sneak and right-click | Open settings: rename, remove, unlink all phones |
 
@@ -49,6 +50,7 @@ Good to know:
 - Item pictures are drawn by your own game, so new items show a letter until you're online with your phone open to that list. They are kept in the world's `offsite_icons` folder, and drawn again after you rejoin in case you changed resource packs.
 - Any switch can be turned into a sensor, or back, from its ••• menu on the phone. It starts switched off.
 - To set a low-stock warning, tap the item in its stock list. Warnings show on the page while it is open; they are not push notifications.
+- Clipboard addresses follow Create's own rule: every unticked line that starts with `#`. If you change the clipboard, right-click it again to add the new ones.
 - Orders are all or nothing. If there isn't enough in stock, or the packagers are backed up, nothing is sent.
 - One order can hold 9 different items and up to 100 packages.
 - You see the trains you assembled yourself.

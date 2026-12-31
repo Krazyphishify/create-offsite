@@ -113,6 +113,11 @@ nav button[aria-current=true] { background: var(--plate); color: var(--glow); }
 	width: 100%; display: flex; justify-content: space-between; gap: 12px; text-align: left; padding: 12px 14px; min-height: 48px;
 	margin-bottom: 8px; background: #46271f; border: 0; border-radius: 8px; color: #ffd9cf; overflow-wrap: anywhere;
 }
+#places { display: flex; flex-wrap: wrap; gap: 8px; max-height: 30vh; overflow-y: auto; margin-bottom: 10px; }
+#places button { min-height: 44px; padding: 0 14px; border: 1px solid var(--edge); border-radius: 22px; background: var(--ground); overflow-wrap: anywhere; }
+#places button[aria-pressed=true] { border-color: var(--brass); color: var(--glow); }
+.between { display: flex; justify-content: space-between; align-items: center; }
+.between button { min-height: 44px; padding: 0 4px; background: none; border: 0; color: var(--dim); text-decoration: underline; }
 #lowPart { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--edge); }
 #lowPart div { display: flex; gap: 8px; }
 #lowPart button { flex: none; min-height: 48px; padding: 0 18px; border: 1px solid var(--edge); border-radius: 8px; background: var(--ground); }
@@ -217,7 +222,8 @@ footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; t
 	<dialog id="orderBox"><form>
 		<h2>Your order</h2>
 		<ul id="lines"></ul>
-		<label for="address">Send to address</label>
+		<div class="between"><label for="address">Send to address</label><button id="editPlaces" type="button">Edit list</button></div>
+		<div id="places"></div>
 		<input id="address" list="addresses" maxlength="25" autocomplete="off" required>
 		<datalist id="addresses"></datalist>
 		<p class="wrong" role="alert" hidden></p>
@@ -590,6 +596,8 @@ $("cart").onclick = () => {
 	renderLines();
 	$("addresses").replaceChildren(...known.map(a => new Option(a, a)));
 	if (!$("address").value) $("address").value = known[0] || "";
+	removingPlaces = false;
+	renderPlaces();
 	openForm($("orderBox"));
 };
 $("orderBox").querySelector("form").onsubmit = event => {
@@ -608,6 +616,33 @@ $("orderBox").querySelector("form").onsubmit = event => {
 };
 
 // Renaming and removing
+
+let places = [], removingPlaces = false;
+/** The addresses taken from clipboards: tap to pick one, or to drop it while editing the list. */
+function renderPlaces() {
+	if (!places.length) removingPlaces = false;
+	$("editPlaces").hidden = !places.length;
+	$("editPlaces").textContent = removingPlaces ? "Done" : "Edit list";
+	$("places").hidden = !places.length;
+	$("places").replaceChildren(...places.map(place => {
+		const button = make("button", removingPlaces ? "danger" : "", removingPlaces ? place + "  ✕" : place);
+		button.type = "button";
+		if (removingPlaces) button.setAttribute("aria-label", "Remove " + place);
+		else button.setAttribute("aria-pressed", $("address").value.trim() === place);
+		button.onclick = async () => {
+			if (!removingPlaces) { $("address").value = place; return renderPlaces(); }
+			wrong($("orderBox"));
+			try {
+				await call("/api/address/remove", { address: place });
+				places = places.filter(p => p !== place);
+				renderPlaces();
+			} catch (e) { wrong($("orderBox"), e.message); }
+		};
+		return button;
+	}));
+}
+$("editPlaces").onclick = () => { removingPlaces = !removingPlaces; renderPlaces(); };
+$("address").oninput = () => { if (!removingPlaces) renderPlaces(); };
 
 let editId = null, editKind = "";
 /** Kind is "switch" or "sensor". Stock lists have none, and can't be turned into anything. */
@@ -656,6 +691,7 @@ async function refresh() {
 		$("who").textContent = "Linked as " + state.player;
 		if (before === edits) renderSwitches(state.switches);
 		renderSensors(state.sensors);
+		places = state.addresses;
 		$("noSwitches").hidden = state.switches.length + state.sensors.length > 0;
 		renderStockPicker(state.stocks);
 		renderLow(state.low, state.stocks);

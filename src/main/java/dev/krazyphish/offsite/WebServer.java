@@ -182,6 +182,12 @@ public class WebServer {
 				}
 				return new JsonObject();
 			}
+			case "/api/address/remove" -> {
+				String address = string(body(exchange), "address");
+				if (!onServer(() -> service.removeAddress(player.getId(), address)))
+					throw new HttpError(404, "That's already gone");
+				return new JsonObject();
+			}
 			case "/api/rename" -> {
 				JsonObject body = body(exchange);
 				UUID id = uuid(body, "id");

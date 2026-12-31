@@ -14,6 +14,7 @@ import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
@@ -29,6 +30,8 @@ public class OffsiteData extends SavedData {
 	/** Flags an item on that stock list once there are fewer than this many. */
 	public record Alert(UUID stock, ItemStack item, int min) {}
 
+	/** Where each player can send orders, in the order they were added. */
+	public final Map<UUID, List<String>> addresses = new HashMap<>();
 	public final List<Alert> alerts = new ArrayList<>();
 	public final List<PhoneSwitch> switches = new ArrayList<>();
 	public final List<StockView> stocks = new ArrayList<>();
@@ -65,6 +68,12 @@ public class OffsiteData extends SavedData {
 			if (!item.isEmpty())
 				data.alerts.add(new Alert(a.getUUID("Stock"), item, a.getInt("Min")));
 		}
+		for (Tag t : tag.getList("Addresses", Tag.TAG_COMPOUND)) {
+			CompoundTag a = (CompoundTag) t;
+			List<String> list = new ArrayList<>();
+			a.getList("List", Tag.TAG_STRING).forEach(s -> list.add(s.getAsString()));
+			data.addresses.put(a.getUUID("Player"), list);
+		}
 		for (Tag t : tag.getList("Phones", Tag.TAG_COMPOUND)) {
 			CompoundTag p = (CompoundTag) t;
 			data.phones.put(p.getString("Hash"), new GameProfile(p.getUUID("Player"), p.getString("Name")));
@@ -98,6 +107,17 @@ public class OffsiteData extends SavedData {
 			alertList.add(t);
 		}
 		tag.put("Alerts", alertList);
+
+		ListTag addressList = new ListTag();
+		addresses.forEach((player, list) -> {
+			ListTag names = new ListTag();
+			list.forEach(name -> names.add(StringTag.valueOf(name)));
+			CompoundTag t = new CompoundTag();
+			t.putUUID("Player", player);
+			t.put("List", names);
+			addressList.add(t);
+		});
+		tag.put("Addresses", addressList);
 
 		ListTag phoneList = new ListTag();
 		phones.forEach((hash, profile) -> {

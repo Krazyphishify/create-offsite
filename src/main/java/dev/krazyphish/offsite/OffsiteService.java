@@ -1,6 +1,7 @@
 package dev.krazyphish.offsite;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -12,6 +13,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.authlib.GameProfile;
 import com.simibubi.create.Create;
+import com.simibubi.create.content.equipment.clipboard.ClipboardBlockEntity;
+import com.simibubi.create.content.equipment.clipboard.ClipboardEntry;
 import com.simibubi.create.content.logistics.BigItemStack;
 import com.simibubi.create.content.logistics.box.PackageItem;
 import com.simibubi.create.content.logistics.packager.InventorySummary;
@@ -74,6 +77,11 @@ public class OffsiteService {
 	/** Per stock list. Plenty, and keeps the phone's regular check cheap. */
 	public static final int MAX_ALERTS = 100;
 	public static final int MAX_ALERT_AMOUNT = 1_000_000;
+
+	public static final int MAX_ADDRESSES = 200;
+
+	/** How many addresses were new, were there already, or didn't fit. */
+	public record AddedAddresses(int added, int known, int skipped) {}
 
 	public enum AlertResult {
 		OK, GONE, BAD_AMOUNT, TOO_MANY
@@ -273,6 +281,50 @@ public class OffsiteService {
 		return data.stocks.stream().filter(s -> s.owner().equals(owner));
 	}
 
+	// Addresses
+
+	/** Takes every address on a clipboard, going by the same lines that Create's own address box suggests. */
+	public AddedAddresses addAddresses(UUID owner, ClipboardBlockEntity clipboard) {
+		List<String> mine = data.addresses.getOrDefault(owner, List.of());
+		Set<String> found = new LinkedHashSet<>();
+		for (List<ClipboardEntry> page : ClipboardEntry.readAll(clipboard.components()))
+			for (ClipboardEntry entry : page) {
+				String line = entry.text.getString();
+				if (!entry.checked && line.startsWith("#") && !line.substring(1).isBlank())
+					found.add(line.substring(1).trim());
+			}
+
+		List<String> all = new ArrayList<>(mine);
+		int known = 0;
+		int skipped = 0;
+		for (String address : found) {
+			if (mine.contains(address))
+				known++;
+			else if (!isAddress(address) || all.size() >= MAX_ADDRESSES)
+				skipped++;
+			else
+				all.add(address);
+		}
+		if (all.size() > mine.size()) {
+			data.addresses.put(owner, all);
+			data.setDirty();
+		}
+		return new AddedAddresses(all.size() - mine.size(), known, skipped);
+	}
+
+	/** False if this player has no such address. */
+	public boolean removeAddress(UUID owner, String address) {
+		List<String> mine = data.addresses.get(owner);
+		if (mine == null || !mine.remove(address))
+			return false;
+		data.setDirty();
+		return true;
+	}
+
+	private static boolean isAddress(String address) {
+		return !address.isEmpty() && address.length() <= MAX_ADDRESS_LENGTH && address.chars().noneMatch(Character::isISOControl);
+	}
+
 	// Switches
 
 	private static final String MARK = "OffsiteLink";
@@ -422,6 +474,9 @@ public class OffsiteService {
 		json.add("switches", switches);
 		json.add("sensors", sensors);
 		json.add("low", low(player.getId()));
+		JsonArray addresses = new JsonArray();
+		data.addresses.getOrDefault(player.getId(), List.of()).forEach(addresses::add);
+		json.add("addresses", addresses);
 		json.add("stocks", stocks);
 		json.add("trains", trains(player.getId()));
 		return json;
@@ -580,8 +635,7 @@ public class OffsiteService {
 	/** All or nothing: Create itself would quietly send whatever it can find. */
 	public OrderResult order(UUID owner, UUID id, List<OrderLine> lines, String rawAddress) {
 		String address = rawAddress.strip();
-		if (address.isEmpty() || address.length() > MAX_ADDRESS_LENGTH || address.chars().anyMatch(Character::isISOControl)
-			|| lines.isEmpty() || lines.size() > MAX_ORDER_LINES
+		if (!isAddress(address) || lines.isEmpty() || lines.size() > MAX_ORDER_LINES
 			|| lines.stream().anyMatch(l -> l.count() < 1)
 			|| lines.stream().map(OrderLine::key).distinct().count() != lines.size())
 			return OrderResult.BAD_ORDER;

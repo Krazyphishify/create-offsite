@@ -14,8 +14,13 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.authlib.GameProfile;
 import com.simibubi.create.AllBlocks;
+import com.simibubi.create.AllDataComponents;
 import com.simibubi.create.AllItems;
 import com.simibubi.create.Create;
+import com.simibubi.create.content.equipment.clipboard.ClipboardBlockEntity;
+import com.simibubi.create.content.equipment.clipboard.ClipboardContent;
+import com.simibubi.create.content.equipment.clipboard.ClipboardEntry;
+import com.simibubi.create.content.equipment.clipboard.ClipboardOverrides;
 import com.simibubi.create.content.logistics.BigItemStack;
 import com.simibubi.create.content.logistics.box.PackageItem;
 import com.simibubi.create.content.logistics.packager.PackagerBlockEntity;
@@ -37,6 +42,7 @@ import dev.krazyphish.offsite.PhoneSwitch;
 import dev.krazyphish.offsite.OffsiteNetwork;
 import dev.krazyphish.offsite.OffsiteService.AddResult;
 import dev.krazyphish.offsite.OffsiteService.Added;
+import dev.krazyphish.offsite.OffsiteService.AddedAddresses;
 import dev.krazyphish.offsite.OffsiteService.AlertResult;
 import dev.krazyphish.offsite.OffsiteService.OrderLine;
 import dev.krazyphish.offsite.OffsiteService.OrderResult;
@@ -590,6 +596,62 @@ public class OffsiteGameTests {
 			.thenSucceed();
 	}
 
+	private static void clipboard(GameTestHelper t, List<List<ClipboardEntry>> pages) {
+		t.setBlock(LINK.below(), Blocks.STONE);
+		t.setBlock(LINK, AllBlocks.CLIPBOARD.getDefaultState()
+			.setValue(BlockStateProperties.ATTACH_FACE, net.minecraft.world.level.block.state.properties.AttachFace.FLOOR));
+		t.getBlockEntity(LINK).setComponents(net.minecraft.core.component.DataComponentMap.builder()
+			.set(AllDataComponents.CLIPBOARD_CONTENT, new ClipboardContent(ClipboardOverrides.ClipboardType.WRITTEN, pages, false)).build());
+	}
+
+	private static ClipboardEntry line(String text, boolean checked) {
+		return new ClipboardEntry(checked, net.minecraft.network.chat.Component.literal(text));
+	}
+
+	private static String addresses(UUID owner) {
+		return state(owner).getAsJsonArray("addresses").toString();
+	}
+
+	@GameTest(template = "empty")
+	public static void clipboardsGiveTheirAddresses(GameTestHelper t) {
+		String longest = "a".repeat(25);
+		clipboard(t, List.of(
+			List.of(line("#Workshop", false), line("# Iron Farm ", false), line("buy cogs", false), line("#", false), line("#  ", false)),
+			List.of(line("#Workshop", false), line("#Old base", true), line("#" + longest, false), line("#" + longest + "a", false))));
+		var player = FakePlayerFactory.get(t.getLevel(), new GameProfile(UUID.randomUUID(), "Clipper"));
+		t.getLevel().getServer().getPlayerList().getOps().add(new ServerOpListEntry(player.getGameProfile(), 2, false));
+		UUID owner = player.getUUID();
+		t.runAfterDelay(5, () -> {
+			OffsiteService service = Offsite.service();
+			BlockPos pos = t.absolutePos(LINK);
+			ItemStack item = new ItemStack(Offsite.LINK_ITEM.get());
+			player.setItemInHand(InteractionHand.MAIN_HAND, item);
+			player.gameMode.useItemOn(player, t.getLevel(), item, InteractionHand.MAIN_HAND,
+				new BlockHitResult(Vec3.atCenterOf(pos), Direction.UP, pos, false));
+			same(t, "[\"Workshop\",\"Iron Farm\",\"" + longest + "\"]", addresses(owner), "taken with a real click");
+			ClipboardBlockEntity board = t.getBlockEntity(LINK);
+			same(t, new AddedAddresses(0, 3, 1), service.addAddresses(owner, board), "a second time");
+			UUID other = UUID.randomUUID();
+			same(t, "[]", addresses(other), "other players");
+			t.assertFalse(service.removeAddress(other, "Workshop"), "nothing of theirs to remove");
+			t.assertTrue(service.removeAddress(owner, "Workshop"), "removed");
+			t.assertFalse(service.removeAddress(owner, "Workshop"), "only once");
+			OffsiteData back = load(OffsiteData.get(t.getLevel().getServer())
+				.save(new CompoundTag(), t.getLevel().registryAccess()), t);
+			same(t, List.of("Iron Farm", longest), back.addresses.get(owner), "saved");
+			same(t, new AddedAddresses(1, 2, 1), service.addAddresses(owner, board), "put back");
+
+			List<ClipboardEntry> many = new ArrayList<>();
+			for (int i = 0; i < OffsiteService.MAX_ADDRESSES + 1; i++)
+				many.add(line("#Stop " + i, false));
+			clipboard(t, List.of(many));
+			same(t, new AddedAddresses(OffsiteService.MAX_ADDRESSES, 0, 1), service.addAddresses(other, t.getBlockEntity(LINK)), "one more than fits");
+			clipboard(t, List.of(List.of(line("shopping", false))));
+			same(t, new AddedAddresses(0, 0, 0), service.addAddresses(owner, t.getBlockEntity(LINK)), "no addresses");
+			t.succeed();
+		});
+	}
+
 	private static String key(UUID owner, String name) {
 		for (var item : Offsite.service().stock(owner, firstId(owner, "stocks")).getAsJsonArray("items"))
 			if (item.getAsJsonObject().get("name").getAsString().equals(name))
@@ -818,6 +880,7 @@ public class OffsiteGameTests {
 		status(404, http("/api/sensor", token, "{\"id\":\"" + UUID.randomUUID() + "\",\"sensor\":true}"), "unknown sensor");
 		status(400, http("/api/alert", token, "{\"id\":\"" + id + "\",\"key\":\"a\",\"min\":1.5}"), "half a minimum");
 		status(404, http("/api/alert", token, "{\"id\":\"" + id + "\",\"key\":\"a\",\"min\":5}"), "alert on a switch");
+		status(404, http("/api/address/remove", token, "{\"address\":\"Nowhere\"}"), "unknown address");
 		status(400, http("/api/rename", token, "{\"id\":\"" + id + "\",\"name\":\"\"}"), "blank name");
 		status(200, http("/api/rename", token, "{\"id\":\"" + id + "\",\"name\":\"Gate\"}"), "rename");
 		status(404, http("/api/remove", token, "{\"id\":\"" + UUID.randomUUID() + "\"}"), "remove unknown");
