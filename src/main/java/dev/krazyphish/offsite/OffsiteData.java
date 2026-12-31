@@ -1,0 +1,103 @@
+package dev.krazyphish.offsite;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import com.mojang.authlib.GameProfile;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.GlobalPos;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.level.saveddata.SavedData;
+
+/** Everything that survives a restart. */
+public class OffsiteData extends SavedData {
+	/** A stock network, by Create's network id. */
+	public record StockView(UUID id, UUID owner, String name, UUID network) {}
+
+	public final List<PhoneSwitch> switches = new ArrayList<>();
+	public final List<StockView> stocks = new ArrayList<>();
+	/** Token hash to the player whose phone it is. */
+	public final Map<String, GameProfile> phones = new HashMap<>();
+	/** Switches we could not read, kept as they were in case the missing mod comes back. */
+	private final ListTag unreadable = new ListTag();
+
+	public static OffsiteData get(MinecraftServer server) {
+		return server.overworld().getDataStorage()
+			.computeIfAbsent(new SavedData.Factory<>(OffsiteData::new, OffsiteData::load), Offsite.ID);
+	}
+
+	static OffsiteData load(CompoundTag tag, HolderLookup.Provider registries) {
+		OffsiteData data = new OffsiteData();
+		for (Tag t : tag.getList("Switches", Tag.TAG_COMPOUND)) {
+			PhoneSwitch loaded = PhoneSwitch.load((CompoundTag) t, registries);
+			if (loaded != null) {
+				data.switches.add(loaded);
+				continue;
+			}
+			data.unreadable.add(t);
+			Offsite.LOGGER.warn("Skipping switch '{}': its frequency item no longer exists",
+				((CompoundTag) t).getString("Name"));
+		}
+		for (Tag t : tag.getList("Stocks", Tag.TAG_COMPOUND)) {
+			CompoundTag s = (CompoundTag) t;
+			data.stocks.add(new StockView(s.getUUID("Id"), s.getUUID("Owner"), s.getString("Name"), s.getUUID("Network")));
+		}
+		for (Tag t : tag.getList("Phones", Tag.TAG_COMPOUND)) {
+			CompoundTag p = (CompoundTag) t;
+			data.phones.put(p.getString("Hash"), new GameProfile(p.getUUID("Player"), p.getString("Name")));
+		}
+		return data;
+	}
+
+	@Override
+	public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+		ListTag switchList = unreadable.copy();
+		switches.forEach(s -> switchList.add(s.save(registries)));
+		tag.put("Switches", switchList);
+
+		ListTag stockList = new ListTag();
+		for (StockView s : stocks) {
+			CompoundTag t = new CompoundTag();
+			t.putUUID("Id", s.id());
+			t.putUUID("Owner", s.owner());
+			t.putString("Name", s.name());
+			t.putUUID("Network", s.network());
+			stockList.add(t);
+		}
+		tag.put("Stocks", stockList);
+
+		ListTag phoneList = new ListTag();
+		phones.forEach((hash, profile) -> {
+			CompoundTag t = new CompoundTag();
+			t.putString("Hash", hash);
+			t.putUUID("Player", profile.getId());
+			t.putString("Name", profile.getName());
+			phoneList.add(t);
+		});
+		tag.put("Phones", phoneList);
+		return tag;
+	}
+
+	static CompoundTag savePos(GlobalPos pos) {
+		CompoundTag tag = new CompoundTag();
+		tag.putString("Dim", pos.dimension().location().toString());
+		tag.putLong("Pos", pos.pos().asLong());
+		return tag;
+	}
+
+	static GlobalPos loadPos(CompoundTag tag) {
+		return GlobalPos.of(ResourceKey.create(Registries.DIMENSION, ResourceLocation.parse(tag.getString("Dim"))),
+			BlockPos.of(tag.getLong("Pos")));
+	}
+}

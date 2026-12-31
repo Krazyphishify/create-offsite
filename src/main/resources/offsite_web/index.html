@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#20272a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Off-Site">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<title>Create: Off-Site</title>
+<style>
+:root {
+	--ground: #20272a; --plate: #2b3437; --edge: #3d494d; --slot: #161b1d;
+	--text: #e9ece6; --dim: #a0adad; --brass: #d8a343; --glow: #ff9a4d; --bad: #ff8f7d;
+	color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+	margin: 0; background: var(--ground); color: var(--text);
+	font: 17px/1.45 system-ui, sans-serif; -webkit-tap-highlight-color: transparent;
+}
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--brass); outline-offset: 2px; }
+main {
+	max-width: 34rem; margin: 0 auto;
+	padding: calc(env(safe-area-inset-top) + 20px) 16px calc(env(safe-area-inset-bottom) + 32px);
+}
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 8px; }
+h2 { font-size: 1.15rem; margin: 32px 0 10px; }
+p { margin: 0 0 14px; color: var(--dim); }
+code { color: var(--text); background: var(--slot); padding: 2px 6px; border-radius: 4px; overflow-wrap: anywhere; }
+
+#problem { background: #46271f; color: #ffd9cf; padding: 12px 14px; border-radius: 8px; margin-bottom: 16px; }
+
+#login { padding-top: 12vh; }
+#login img { width: 84px; border-radius: 18px; margin-bottom: 20px; }
+#code {
+	width: 100%; padding: 14px; background: var(--slot); border: 2px solid var(--edge); border-radius: 8px;
+	font: 600 1.6rem ui-monospace, monospace; letter-spacing: .12em; text-align: center; text-transform: uppercase; color: var(--glow);
+}
+.primary {
+	width: 100%; min-height: 52px; margin-top: 12px; border: 0; border-radius: 8px;
+	background: var(--brass); color: #231a08; font-weight: 700;
+}
+.primary:disabled { opacity: .6; }
+
+.switch {
+	width: 100%; display: flex; align-items: center; gap: 14px; text-align: left; margin-bottom: 10px;
+	padding: 14px 16px; min-height: 72px; background: var(--plate); border: 1px solid var(--edge); border-radius: 10px;
+}
+.switch .label { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.switch small { display: block; font-weight: 400; color: var(--dim); }
+.lever { flex: none; width: 64px; height: 34px; border-radius: 17px; background: var(--slot); position: relative; transition: background .15s; }
+.lever::after {
+	content: ""; position: absolute; top: 4px; left: 4px; width: 26px; height: 26px; border-radius: 50%;
+	background: #7b888b; transition: transform .15s, background .15s;
+}
+[aria-checked=true] .lever { background: #6d3516; }
+[aria-checked=true] .lever::after { transform: translateX(30px); background: var(--glow); box-shadow: 0 0 14px var(--glow); }
+[aria-checked=true] small.state { color: var(--glow); }
+.switch[aria-busy=true] { opacity: .65; }
+
+#tools { display: flex; gap: 8px; margin-bottom: 10px; }
+#tools select, #tools input {
+	min-height: 48px; padding: 0 12px; background: var(--slot); border: 1px solid var(--edge); border-radius: 8px; min-width: 0;
+}
+#tools input { flex: 1; width: 100%; }
+#tools select { max-width: 45%; }
+#items { list-style: none; margin: 0; padding: 0; }
+#items li { display: flex; justify-content: space-between; gap: 16px; padding: 11px 2px; border-bottom: 1px solid var(--edge); }
+#items span { overflow-wrap: anywhere; min-width: 0; }
+#items b { font: 600 1.05rem ui-monospace, monospace; color: var(--glow); font-variant-numeric: tabular-nums; }
+#stockNote { font-size: .95rem; margin: 10px 0; }
+
+footer { margin-top: 40px; display: flex; justify-content: space-between; align-items: center; color: var(--dim); font-size: .95rem; }
+footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; text-decoration: underline; color: var(--dim); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+	<div id="problem" role="alert" hidden></div>
+
+	<form id="login" hidden>
+		<img src="/icon.png" alt="">
+		<h1>Link this phone</h1>
+		<p>In Minecraft, type <code>/offsite link</code>, then enter the code it gives you.</p>
+		<input id="code" aria-label="Phone code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="ABCD-2345" required>
+		<button class="primary">Link phone</button>
+	</form>
+
+	<div id="app" hidden>
+		<h1>Off-Site</h1>
+		<section>
+			<h2>Switches</h2>
+			<div id="switches"></div>
+			<p id="noSwitches" hidden>None yet. In Minecraft, look at a Redstone Link and type <code>/offsite add Front gate</code>.</p>
+		</section>
+		<section>
+			<h2>Stock</h2>
+			<p id="noStocks" hidden>None yet. Look at a Stock Link or Stock Ticker and type <code>/offsite add Main storage</code>.</p>
+			<div id="stock" hidden>
+				<div id="tools">
+					<select id="which" aria-label="Stock list"></select>
+					<input id="search" type="search" placeholder="Search items" aria-label="Search items">
+				</div>
+				<p id="stockNote" hidden></p>
+				<ul id="items"></ul>
+			</div>
+		</section>
+		<footer><span id="who"></span><button id="unlink" type="button">Unlink phone</button></footer>
+	</div>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const REFRESH_MS = 3000;
+const number = new Intl.NumberFormat();
+let token = null, stock = null, edits = 0, timer = 0;
+try { token = localStorage.getItem("token"); } catch {}
+
+function remember(value) {
+	token = value;
+	try { value ? localStorage.setItem("token", value) : localStorage.removeItem("token"); } catch {}
+}
+
+async function call(path, body) {
+	const options = { headers: {}, signal: AbortSignal.timeout(10000) };
+	if (token) options.headers.Authorization = "Bearer " + token;
+	if (body) { options.method = "POST"; options.body = JSON.stringify(body); }
+	let response;
+	try { response = await fetch(path, options); }
+	catch { throw new Error("Can't reach the Minecraft server. Is it running, and is your phone on the home Wi-Fi?"); }
+	const json = await response.json().catch(() => ({}));
+	if (response.ok) return json;
+	if (response.status === 401) { remember(null); showLogin(); }
+	throw new Error(json.error || "The server answered with error " + response.status);
+}
+
+function problem(message) {
+	$("problem").hidden = !message;
+	$("problem").textContent = message || "";
+}
+
+function showLogin() {
+	clearTimeout(timer);
+	$("app").hidden = true;
+	$("login").hidden = false;
+}
+
+function make(tag, className, text) {
+	const el = document.createElement(tag);
+	if (className) el.className = className;
+	if (text !== undefined) el.textContent = text;
+	return el;
+}
+
+function paintSwitch(el, on, loaded) {
+	el.setAttribute("aria-checked", on);
+	el.querySelector(".state").textContent = (on ? "On" : "Off") + (loaded ? "" : ", area not loaded. Applies when it loads.");
+	el.dataset.loaded = loaded ? "1" : "";
+}
+
+function renderSwitches(list) {
+	const box = $("switches"), old = new Map([...box.children].map(el => [el.dataset.id, el]));
+	list.forEach((s, i) => {
+		let el = old.get(s.id);
+		old.delete(s.id);
+		if (!el) {
+			el = make("button", "switch");
+			el.type = "button";
+			el.dataset.id = s.id;
+			el.setAttribute("role", "switch");
+			const label = make("span", "label", s.name);
+			label.append(make("small", "state"));
+			el.append(label, make("span", "lever"));
+			el.onclick = () => flip(el);
+		}
+		paintSwitch(el, s.on, s.loaded);
+		if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+	});
+	old.forEach(el => el.remove());
+	$("noSwitches").hidden = list.length > 0;
+}
+
+async function flip(el) {
+	if (el.getAttribute("aria-busy") === "true") return;
+	const on = el.getAttribute("aria-checked") !== "true", loaded = !!el.dataset.loaded;
+	edits++;
+	el.setAttribute("aria-busy", "true");
+	paintSwitch(el, on, loaded);
+	try {
+		await call("/api/switch", { id: el.dataset.id, on });
+		problem();
+	} catch (e) {
+		paintSwitch(el, !on, loaded);
+		problem(e.message);
+	} finally {
+		edits++;
+		el.removeAttribute("aria-busy");
+	}
+}
+
+function renderStockPicker(list) {
+	$("noStocks").hidden = list.length > 0;
+	$("stock").hidden = !list.length;
+	const which = $("which"), chosen = which.value;
+	const same = which.options.length === list.length && list.every((s, i) => which.options[i].value === s.id);
+	if (!same) {
+		which.replaceChildren(...list.map(s => new Option(s.name, s.id)));
+		if (list.some(s => s.id === chosen)) which.value = chosen;
+	}
+	which.hidden = list.length < 2;
+}
+
+function renderStock() {
+	if (!stock) return;
+	const query = $("search").value.trim().toLowerCase();
+	const items = stock.items.filter(i => i.name.toLowerCase().includes(query))
+		.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+	$("items").replaceChildren(...items.map(i => {
+		const row = make("li");
+		row.append(make("span", "", i.name), make("b", "", i.endless ? "∞" : number.format(i.count)));
+		return row;
+	}));
+	const unloaded = stock.unloadedLinks;
+	const note = stock.status === "missing" ? "This stock network no longer has any Stock Links."
+		: stock.status === "locked" ? "Its owner has locked this stock network."
+		: stock.links && unloaded >= stock.links ? "Nothing here is loaded right now, so the stock can't be counted."
+		: unloaded > 0 ? unloaded + " of " + stock.links + " Stock Links aren't loaded, so their items are missing here."
+		: !stock.items.length ? "This network is empty."
+		: !items.length ? "No items match your search." : "";
+	$("stockNote").textContent = note;
+	$("stockNote").hidden = !note;
+}
+
+async function refresh() {
+	clearTimeout(timer);
+	const before = edits;
+	try {
+		const state = await call("/api/state");
+		$("login").hidden = true;
+		$("app").hidden = false;
+		$("who").textContent = "Linked as " + state.player;
+		if (before === edits) renderSwitches(state.switches);
+		renderStockPicker(state.stocks);
+		if (state.stocks.length) {
+			const id = $("which").value, result = await call("/api/stock", { id });
+			if (id === $("which").value) { stock = result; renderStock(); }
+		}
+		problem();
+	} catch (e) {
+		problem(token ? e.message : "This phone was unlinked. Get a new code to use it again.");
+	}
+	clearTimeout(timer);
+	if (token && !document.hidden) timer = setTimeout(refresh, REFRESH_MS);
+}
+
+$("login").onsubmit = async event => {
+	event.preventDefault();
+	const button = event.submitter || $("login").querySelector("button");
+	button.disabled = true;
+	try {
+		remember((await call("/api/link", { code: $("code").value })).token);
+		$("code").value = "";
+		problem();
+		await refresh();
+	} catch (e) { problem(e.message); }
+	button.disabled = false;
+};
+$("unlink").onclick = async () => {
+	if (!confirm("Unlink this phone? You'll need a new code to use it again.")) return;
+	try { await call("/api/unlink", {}); remember(null); problem(); showLogin(); }
+	catch (e) { problem(e.message); }
+};
+$("search").oninput = renderStock;
+$("which").onchange = () => { stock = null; $("items").replaceChildren(); refresh(); };
+document.addEventListener("visibilitychange", () => { if (token && !document.hidden) refresh(); });
+token ? refresh() : showLogin();
+</script>
+</body>
+</html>

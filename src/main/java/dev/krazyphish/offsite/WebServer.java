@@ -1,0 +1,223 @@
+package dev.krazyphish.offsite;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
+import com.mojang.authlib.GameProfile;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+/** Serves the phone page and its API. Requests arrive on their own threads and hop to the server thread for game state. */
+public class WebServer {
+	static final int MAX_BODY = 4096;
+	private static final int THREADS = 8;
+	private static final int GAME_TIMEOUT_SECONDS = 5;
+
+	private record Asset(String file, String type) {}
+
+	private static final Map<String, Asset> ASSETS = Map.of(
+		"/", new Asset("index.html", "text/html; charset=utf-8"),
+		"/manifest.webmanifest", new Asset("manifest.webmanifest", "application/manifest+json"),
+		"/icon.png", new Asset("icon.png", "image/png"));
+
+	private static class HttpError extends Exception {
+		final int status;
+
+		HttpError(int status, String message) {
+			super(message);
+			this.status = status;
+		}
+	}
+
+	private final OffsiteService service;
+	private final HttpServer http;
+	private final ExecutorService threads;
+	private final boolean localOnly;
+
+	private WebServer(OffsiteService service, HttpServer http, boolean localOnly) {
+		this.service = service;
+		this.http = http;
+		this.localOnly = localOnly;
+		this.threads = Executors.newFixedThreadPool(THREADS,
+			Thread.ofPlatform().name("Offsite web ", 0).daemon().factory());
+	}
+
+	/** Null if the port can't be opened. The game carries on without the page. */
+	public static WebServer start(OffsiteService service, int port, boolean localOnly) {
+		try {
+			WebServer web = new WebServer(service, HttpServer.create(new InetSocketAddress(port), 0), localOnly);
+			web.http.setExecutor(web.threads);
+			web.http.createContext("/", web::handle);
+			web.http.start();
+			Offsite.LOGGER.info("Phone page is up on port {}", web.port());
+			return web;
+		} catch (IOException e) {
+			Offsite.LOGGER.error("Could not open port {} for the phone page", port, e);
+			return null;
+		}
+	}
+
+	public int port() {
+		return http.getAddress().getPort();
+	}
+
+	public void stop() {
+		http.stop(0);
+		threads.shutdownNow();
+	}
+
+	private void handle(HttpExchange exchange) throws IOException {
+		try (exchange) {
+			try {
+				if (localOnly && !LocalNetwork.contains(exchange.getRemoteAddress().getAddress()))
+					throw new HttpError(403, "Only reachable from the home network");
+				String path = exchange.getRequestURI().getPath();
+				Asset asset = ASSETS.get(path);
+				if (asset != null)
+					sendAsset(exchange, asset);
+				else
+					send(exchange, 200, "application/json", api(exchange, path).toString().getBytes(StandardCharsets.UTF_8));
+			} catch (HttpError e) {
+				JsonObject json = new JsonObject();
+				json.addProperty("error", e.getMessage());
+				send(exchange, e.status, "application/json", json.toString().getBytes(StandardCharsets.UTF_8));
+			}
+		} catch (RuntimeException e) {
+			Offsite.LOGGER.error("Phone request failed", e);
+		}
+	}
+
+	private JsonObject api(HttpExchange exchange, String path) throws HttpError, IOException {
+		if (path.equals("/api/link")) {
+			String code = string(body(exchange), "code");
+			if (service.pairing.throttled())
+				throw new HttpError(429, "Too many wrong codes. Wait a minute and try again.");
+			String token = onServer(() -> service.linkPhone(code));
+			if (token == null)
+				throw new HttpError(403, "That code is wrong or has expired. Run /offsite link for a new one.");
+			JsonObject json = new JsonObject();
+			json.addProperty("token", token);
+			return json;
+		}
+
+		String token = token(exchange);
+		GameProfile player = onServer(() -> service.phoneOwner(token));
+		if (player == null)
+			throw new HttpError(401, "This phone isn't linked");
+		if (!onServer(() -> service.mayUse(player)))
+			throw new HttpError(403, "You need to be an operator to use this");
+
+		switch (path) {
+			case "/api/state" -> {
+				return onServer(() -> service.state(player));
+			}
+			case "/api/stock" -> {
+				UUID id = uuid(body(exchange), "id");
+				JsonObject stock = onServer(() -> service.stock(player.getId(), id));
+				if (stock == null)
+					throw new HttpError(404, "That stock list is gone");
+				return stock;
+			}
+			case "/api/switch" -> {
+				JsonObject body = body(exchange);
+				UUID id = uuid(body, "id");
+				JsonElement on = body.get("on");
+				if (on == null || !on.isJsonPrimitive() || !on.getAsJsonPrimitive().isBoolean())
+					throw new HttpError(400, "\"on\" must be true or false");
+				if (!onServer(() -> service.setSwitch(player.getId(), id, on.getAsBoolean())))
+					throw new HttpError(404, "That switch is gone");
+				return new JsonObject();
+			}
+			case "/api/unlink" -> {
+				body(exchange);
+				onServer(() -> {
+					service.unlinkPhone(token);
+					return true;
+				});
+				return new JsonObject();
+			}
+			default -> throw new HttpError(404, "Not found");
+		}
+	}
+
+	private <T> T onServer(Supplier<T> task) throws HttpError {
+		try {
+			return service.server.submit(task).get(GAME_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+		} catch (TimeoutException e) {
+			throw new HttpError(503, "The server is too busy to answer");
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new HttpError(503, "The server is stopping");
+		} catch (ExecutionException e) {
+			Offsite.LOGGER.error("Phone request failed", e.getCause());
+			throw new HttpError(500, "Something broke. The server log has details.");
+		}
+	}
+
+	private static String token(HttpExchange exchange) throws HttpError {
+		String header = exchange.getRequestHeaders().getFirst("Authorization");
+		if (header == null || !header.startsWith("Bearer "))
+			throw new HttpError(401, "This phone isn't linked");
+		return header.substring("Bearer ".length());
+	}
+
+	private static JsonObject body(HttpExchange exchange) throws HttpError, IOException {
+		if (!exchange.getRequestMethod().equals("POST"))
+			throw new HttpError(405, "Use POST");
+		byte[] bytes = exchange.getRequestBody().readNBytes(MAX_BODY + 1);
+		if (bytes.length > MAX_BODY)
+			throw new HttpError(413, "Request too large");
+		try {
+			return JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
+		} catch (JsonParseException | IllegalStateException e) {
+			throw new HttpError(400, "Expected a JSON object");
+		}
+	}
+
+	private static String string(JsonObject body, String key) throws HttpError {
+		JsonElement value = body.get(key);
+		if (value == null || !value.isJsonPrimitive())
+			throw new HttpError(400, "Missing \"" + key + "\"");
+		return value.getAsString();
+	}
+
+	private static UUID uuid(JsonObject body, String key) throws HttpError {
+		try {
+			return UUID.fromString(string(body, key));
+		} catch (IllegalArgumentException e) {
+			throw new HttpError(400, "\"" + key + "\" is not an id");
+		}
+	}
+
+	private static void sendAsset(HttpExchange exchange, Asset asset) throws IOException {
+		try (InputStream in = WebServer.class.getResourceAsStream("/offsite_web/" + asset.file())) {
+			send(exchange, 200, asset.type(), in.readAllBytes());
+		}
+	}
+
+	private static void send(HttpExchange exchange, int status, String type, byte[] bytes) throws IOException {
+		var headers = exchange.getResponseHeaders();
+		headers.set("Content-Type", type);
+		headers.set("Cache-Control", "no-store");
+		headers.set("X-Content-Type-Options", "nosniff");
+		headers.set("Referrer-Policy", "no-referrer");
+		headers.set("Content-Security-Policy",
+			"default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'");
+		exchange.sendResponseHeaders(status, bytes.length);
+		exchange.getResponseBody().write(bytes);
+	}
+}
