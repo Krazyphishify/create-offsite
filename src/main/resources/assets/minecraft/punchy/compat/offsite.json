@@ -1,0 +1,28 @@
+{
+	"itemSpecific": {
+		"offsite:offsite_link": {
+			"kind": "INGREDIENT",
+			"armKind": "INGREDIENT",
+			"transforms": {
+				"right": {
+					"scale": 1.0,
+					"offX": 0.0,
+					"offY": -0.05,
+					"offZ": 0.31,
+					"rotX": -152.0,
+					"rotY": 29.5,
+					"rotZ": 151.5
+				},
+				"left": {
+					"scale": 1.0,
+					"offX": 0.0,
+					"offY": -0.05,
+					"offZ": 0.31,
+					"rotX": -152.0,
+					"rotY": -29.5,
+					"rotZ": -151.5
+				}
+			}
+		}
+	}
+}
