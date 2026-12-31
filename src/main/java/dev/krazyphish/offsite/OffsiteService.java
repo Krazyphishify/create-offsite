@@ -1,6 +1,7 @@
 package dev.krazyphish.offsite;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -33,6 +34,8 @@ import com.simibubi.create.content.trains.station.GlobalStation;
 import com.simibubi.create.foundation.blockEntity.behaviour.BlockEntityBehaviour;
 
 import dev.krazyphish.offsite.OffsiteData.Alert;
+import dev.krazyphish.offsite.OffsiteData.OrderItem;
+import dev.krazyphish.offsite.OffsiteData.SavedOrder;
 import dev.krazyphish.offsite.OffsiteData.StockView;
 import net.createmod.catnip.data.Couple;
 import net.minecraft.core.BlockPos;
@@ -79,6 +82,12 @@ public class OffsiteService {
 	public static final int MAX_ALERT_AMOUNT = 1_000_000;
 
 	public static final int MAX_ADDRESSES = 200;
+	/** Per stock list. */
+	public static final int MAX_SAVED_ORDERS = 50;
+
+	public enum SaveResult {
+		OK, GONE, BAD_ORDER, BAD_NAME, NAME_TAKEN, TOO_MANY
+	}
 
 	/** How many addresses were new, were there already, or didn't fit. */
 	public record AddedAddresses(int added, int known, int skipped) {}
@@ -117,8 +126,8 @@ public class OffsiteService {
 	// Phones
 
 	/** Swaps a code for a login token, or null if the code is no good. */
-	public String linkPhone(String code) {
-		GameProfile player = pairing.redeem(code);
+	public String linkPhone(String code, String caller) {
+		GameProfile player = pairing.redeem(code, caller);
 		if (player == null)
 			return null;
 		String token = Pairing.newToken();
@@ -227,6 +236,14 @@ public class OffsiteService {
 			return RenameResult.BAD_NAME;
 		Optional<PhoneSwitch> found = findSwitch(owner, id);
 		Optional<StockView> stock = findStock(owner, id);
+		Optional<SavedOrder> order = findSaved(owner, id);
+		if (order.isPresent()) {
+			if (isSavedNameTaken(order.get().stock(), name, id))
+				return RenameResult.NAME_TAKEN;
+			data.savedOrders.replaceAll(o -> o.id().equals(id) ? new SavedOrder(id, o.stock(), name, o.address(), o.items()) : o);
+			data.setDirty();
+			return RenameResult.OK;
+		}
 		if (found.isEmpty() && stock.isEmpty())
 			return RenameResult.GONE;
 		if (isTaken(owner, name, id))
@@ -250,8 +267,13 @@ public class OffsiteService {
 				Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, removed);
 			return true;
 		}
+		if (findSaved(owner, id).map(data.savedOrders::remove).orElse(false)) {
+			data.setDirty();
+			return true;
+		}
 		boolean gone = findStock(owner, id).map(data.stocks::remove).orElse(false);
 		if (gone) {
+			data.savedOrders.removeIf(o -> o.stock().equals(id));
 			data.alerts.removeIf(a -> a.stock().equals(id));
 			data.setDirty();
 		}
@@ -267,6 +289,15 @@ public class OffsiteService {
 
 	private Optional<PhoneSwitch> findSwitch(UUID owner, UUID id) {
 		return switches(owner).filter(s -> s.id.equals(id)).findFirst();
+	}
+
+	private Optional<SavedOrder> findSaved(UUID owner, UUID id) {
+		return data.savedOrders.stream().filter(o -> o.id().equals(id) && findStock(owner, o.stock()).isPresent()).findFirst();
+	}
+
+	private boolean isSavedNameTaken(UUID stock, String name, UUID except) {
+		return data.savedOrders.stream()
+			.anyMatch(o -> o.stock().equals(stock) && !o.id().equals(except) && o.name().equalsIgnoreCase(name));
 	}
 
 	private Optional<StockView> findStock(UUID owner, UUID id) {
@@ -474,6 +505,26 @@ public class OffsiteService {
 		json.add("switches", switches);
 		json.add("sensors", sensors);
 		json.add("low", low(player.getId()));
+		JsonArray saved = new JsonArray();
+		for (SavedOrder order : data.savedOrders) {
+			if (findStock(player.getId(), order.stock()).isEmpty())
+				continue;
+			JsonArray items = new JsonArray();
+			for (OrderItem item : order.items()) {
+				JsonObject line = new JsonObject();
+				line.addProperty("name", item.item().getHoverName().getString());
+				line.addProperty("count", item.count());
+				items.add(line);
+			}
+			JsonObject o = new JsonObject();
+			o.addProperty("id", order.id().toString());
+			o.addProperty("stock", order.stock().toString());
+			o.addProperty("name", order.name());
+			o.addProperty("address", order.address());
+			o.add("items", items);
+			saved.add(o);
+		}
+		json.add("saved", saved);
 		JsonArray addresses = new JsonArray();
 		data.addresses.getOrDefault(player.getId(), List.of()).forEach(addresses::add);
 		json.add("addresses", addresses);
@@ -583,7 +634,7 @@ public class OffsiteService {
 		return AlertResult.OK;
 	}
 
-	private static JsonArray trains(UUID owner) {
+	private JsonArray trains(UUID owner) {
 		JsonArray trains = new JsonArray();
 		for (Train train : Create.RAILWAYS.trains.values()) {
 			if (!owner.equals(train.owner))
@@ -603,7 +654,8 @@ public class OffsiteService {
 				json.addProperty("signal", train.navigation.waitingForSignal != null);
 			}
 			json.addProperty("schedule", train.runtime.getSchedule() == null ? "none"
-				: train.runtime.completed ? "done" : train.runtime.paused ? "paused" : "running");
+				: train.runtime.completed ? "done" : train.runtime.paused ? "paused"
+				: pausing.contains(train.id) ? "pausing" : "running");
 			trains.add(json);
 		}
 		return trains;
@@ -618,6 +670,39 @@ public class OffsiteService {
 		if (!plain.getComponentsPatch().isEmpty())
 			id += plain.save(server.registryAccess());
 		return Pairing.hash(id).substring(0, 32);
+	}
+
+	/** Trains that will be paused once they arrive. */
+	private final Set<UUID> pausing = new HashSet<>();
+
+	/**
+	 * Pausing a train on the move makes Create treat it as hand-driven, which changes how it plans its route.
+	 * So a train finishes its trip first, and waits at that station. False if this player has no such train to pause.
+	 */
+	public boolean setTrainPaused(UUID owner, UUID id, boolean paused) {
+		Train train = Create.RAILWAYS.trains.get(id);
+		if (train == null || !owner.equals(train.owner) || train.runtime.getSchedule() == null || train.runtime.completed)
+			return false;
+		pausing.remove(id);
+		if (paused)
+			pausing.add(id);
+		else
+			train.runtime.paused = false;
+		pauseArrivedTrains();
+		return true;
+	}
+
+	/** Has to run every tick: a train may leave again right after it arrives. */
+	void pauseArrivedTrains() {
+		pausing.removeIf(id -> {
+			Train train = Create.RAILWAYS.trains.get(id);
+			if (train == null || train.runtime.getSchedule() == null)
+				return true;
+			// Having no destination isn't enough: Create also drops it for a moment to pick a new route mid-track.
+			boolean arrived = train.navigation.destination == null && train.getCurrentStation() != null;
+			train.runtime.paused |= arrived;
+			return train.runtime.paused;
+		});
 	}
 
 	// Ordering
@@ -635,41 +720,90 @@ public class OffsiteService {
 	/** All or nothing: Create itself would quietly send whatever it can find. */
 	public OrderResult order(UUID owner, UUID id, List<OrderLine> lines, String rawAddress) {
 		String address = rawAddress.strip();
-		if (!isAddress(address) || lines.isEmpty() || lines.size() > MAX_ORDER_LINES
-			|| lines.stream().anyMatch(l -> l.count() < 1)
-			|| lines.stream().map(OrderLine::key).distinct().count() != lines.size())
+		if (!isAddress(address) || !areValid(lines))
 			return OrderResult.BAD_ORDER;
 		Optional<StockView> found = findStock(owner, id);
 		if (found.isEmpty())
 			return OrderResult.GONE;
-		UUID network = found.get().network();
-		if (lockedFor(owner, Create.LOGISTICS.logisticsNetworks.get(network)))
+		if (lockedFor(owner, Create.LOGISTICS.logisticsNetworks.get(found.get().network())))
 			return OrderResult.LOCKED;
+		List<OrderItem> items = identify(found.get().network(), lines);
+		return items == null ? OrderResult.NOT_ENOUGH : send(found.get().network(), items, address);
+	}
 
+	private static boolean areValid(List<OrderLine> lines) {
+		return !lines.isEmpty() && lines.size() <= MAX_ORDER_LINES && lines.stream().allMatch(l -> l.count() > 0)
+			&& lines.stream().map(OrderLine::key).distinct().count() == lines.size();
+	}
+
+	/** Null if any of the keys isn't in stock, or could mean two things. */
+	private static List<OrderItem> identify(UUID network, List<OrderLine> lines) {
 		List<BigItemStack> available = LogisticsManager.getSummaryOfNetwork(network, true).getStacks();
-		List<BigItemStack> wanted = new ArrayList<>();
-		int total = 0;
-		long packages = 0;
+		List<OrderItem> items = new ArrayList<>();
 		for (OrderLine line : lines) {
 			List<BigItemStack> matches = available.stream().filter(s -> itemKey(s.stack).equals(line.key())).toList();
-			if (matches.size() != 1 || line.count() > matches.get(0).count)
-				return OrderResult.NOT_ENOUGH;
-			ItemStack stack = matches.get(0).stack;
-			packages += (line.count() + perPackage(stack) - 1) / perPackage(stack);
-			wanted.add(new BigItemStack(stack.copy(), line.count()));
-			total += line.count();
+			if (matches.size() != 1)
+				return null;
+			items.add(new OrderItem(matches.get(0).stack.copyWithCount(1), line.count()));
 		}
-		if (packages > MAX_ORDER_PACKAGES)
+		return items;
+	}
+
+	private static boolean isTooBig(List<OrderItem> items) {
+		return items.stream().mapToLong(i -> (i.count() + (long) perPackage(i.item()) - 1) / perPackage(i.item())).sum()
+			> MAX_ORDER_PACKAGES;
+	}
+
+	private static OrderResult send(UUID network, List<OrderItem> items, String address) {
+		InventorySummary available = LogisticsManager.getSummaryOfNetwork(network, true);
+		if (items.stream().anyMatch(i -> i.count() > available.getCountOf(i.item())))
+			return OrderResult.NOT_ENOUGH;
+		if (isTooBig(items))
 			return OrderResult.TOO_BIG;
 
 		// The same steps as LogisticsManager.broadcastPackageRequest, stopping if the packagers can't cover it.
+		List<BigItemStack> wanted = items.stream().map(i -> new BigItemStack(i.item().copy(), i.count())).toList();
 		var requests = LogisticsManager.findPackagersForRequest(network, PackageOrderWithCrafts.simple(wanted), null, address);
-		if (requests.values().stream().mapToInt(PackagingRequest::getCount).sum() < total)
+		if (requests.values().stream().mapToInt(PackagingRequest::getCount).sum() < items.stream().mapToInt(OrderItem::count).sum())
 			return OrderResult.NOT_ENOUGH;
 		if (requests.keySet().stream().anyMatch(p -> p.isTooBusyFor(RequestType.PLAYER)))
 			return OrderResult.BUSY;
 		LogisticsManager.performPackageRequests(requests);
 		return OrderResult.SENT;
+	}
+
+	public SaveResult saveOrder(UUID owner, UUID id, String rawName, List<OrderLine> lines, String rawAddress) {
+		String name = rawName.strip();
+		String address = rawAddress.strip();
+		if (name.isEmpty() || name.length() > MAX_NAME_LENGTH)
+			return SaveResult.BAD_NAME;
+		if (!isAddress(address) || !areValid(lines))
+			return SaveResult.BAD_ORDER;
+		Optional<StockView> found = findStock(owner, id);
+		if (found.isEmpty() || lockedFor(owner, Create.LOGISTICS.logisticsNetworks.get(found.get().network())))
+			return SaveResult.GONE;
+		if (isSavedNameTaken(id, name, null))
+			return SaveResult.NAME_TAKEN;
+		if (data.savedOrders.stream().filter(o -> o.stock().equals(id)).count() >= MAX_SAVED_ORDERS)
+			return SaveResult.TOO_MANY;
+		List<OrderItem> items = identify(found.get().network(), lines);
+		if (items == null)
+			return SaveResult.GONE;
+		if (isTooBig(items))
+			return SaveResult.BAD_ORDER;
+		data.savedOrders.add(new SavedOrder(UUID.randomUUID(), id, name, address, items));
+		data.setDirty();
+		return SaveResult.OK;
+	}
+
+	public OrderResult sendSaved(UUID owner, UUID id) {
+		Optional<SavedOrder> order = findSaved(owner, id);
+		if (order.isEmpty())
+			return OrderResult.GONE;
+		UUID network = findStock(owner, order.get().stock()).orElseThrow().network();
+		if (lockedFor(owner, Create.LOGISTICS.logisticsNetworks.get(network)))
+			return OrderResult.LOCKED;
+		return send(network, order.get().items(), order.get().address());
 	}
 
 	/** Same rule as Create's own mayInteract, which needs the player to be online. */

@@ -25,12 +25,18 @@ public class OffsiteNetwork {
 			Entry::new);
 	}
 
-	/** Code is empty unless one was just made. Notice is a translation key, or empty. Port 0 means the page is down. */
-	public record Settings(String code, String notice, int port, int phones, List<Entry> entries) implements CustomPacketPayload {
+	/** Where the page is. The address is empty if the server's owner didn't set one. Port 0 means the page is down. */
+	public record Reach(String address, int port) {
+		static final StreamCodec<ByteBuf, Reach> CODEC = StreamCodec.composite(
+			ByteBufCodecs.STRING_UTF8, Reach::address, ByteBufCodecs.VAR_INT, Reach::port, Reach::new);
+	}
+
+	/** Code is empty unless one was just made. Notice is a translation key, or empty. */
+	public record Settings(String code, String notice, Reach reach, int phones, List<Entry> entries) implements CustomPacketPayload {
 		public static final Type<Settings> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(Offsite.ID, "settings"));
 		static final StreamCodec<ByteBuf, Settings> CODEC = StreamCodec.composite(
 			ByteBufCodecs.STRING_UTF8, Settings::code, ByteBufCodecs.STRING_UTF8, Settings::notice,
-			ByteBufCodecs.VAR_INT, Settings::port, ByteBufCodecs.VAR_INT, Settings::phones,
+			Reach.CODEC, Settings::reach, ByteBufCodecs.VAR_INT, Settings::phones,
 			Entry.CODEC.apply(ByteBufCodecs.list()), Settings::entries, Settings::new);
 
 		@Override
@@ -86,7 +92,7 @@ public class OffsiteNetwork {
 	}
 
 	static void register(RegisterPayloadHandlersEvent event) {
-		var registrar = event.registrar("2");
+		var registrar = event.registrar("3");
 		registrar.playToClient(IconRequest.TYPE, IconRequest.CODEC,
 			(request, context) -> dev.krazyphish.offsite.client.IconPainter.request(request));
 		registrar.playToServer(IconUpload.TYPE, IconUpload.CODEC, (upload, context) -> {
@@ -131,7 +137,8 @@ public class OffsiteNetwork {
 		OffsiteService service = Offsite.service();
 		WebServer web = Offsite.web();
 		String code = withCode && web != null ? service.pairing.issue(player.getGameProfile()) : "";
-		PacketDistributor.sendToPlayer(player, new Settings(code, notice, web == null ? 0 : web.port(),
+		PacketDistributor.sendToPlayer(player, new Settings(code, notice,
+			new Reach(OffsiteConfig.PUBLIC_ADDRESS.get().strip(), web == null ? 0 : web.port()),
 			service.phoneCount(player.getUUID()), service.entries(player.getUUID())));
 	}
 }

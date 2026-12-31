@@ -70,7 +70,10 @@ public class Offsite {
 
 	@SubscribeEvent
 	public void onTick(ServerTickEvent.Post event) {
-		if (service != null && event.getServer().getTickCount() % HALF_SECOND == 0)
+		if (service == null)
+			return;
+		service.pauseArrivedTrains();
+		if (event.getServer().getTickCount() % HALF_SECOND == 0)
 			service.everyHalfSecond();
 	}
 

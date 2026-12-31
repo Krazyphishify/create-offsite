@@ -3,6 +3,7 @@ package dev.krazyphish.offsite;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -28,6 +29,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 import dev.krazyphish.offsite.OffsiteService.OrderLine;
+import dev.krazyphish.offsite.OffsiteService.OrderResult;
 
 /** Serves the phone page and its API. Requests arrive on their own threads and hop to the server thread for game state. */
 public class WebServer {
@@ -112,9 +114,10 @@ public class WebServer {
 	private JsonObject api(HttpExchange exchange, String path) throws HttpError, IOException {
 		if (path.equals("/api/link")) {
 			String code = string(body(exchange), "code");
-			if (service.pairing.throttled())
+			String caller = caller(exchange);
+			if (service.pairing.throttled(caller))
 				throw new HttpError(429, "Too many wrong codes. Wait a minute and try again.");
-			String token = onServer(() -> service.linkPhone(code));
+			String token = onServer(() -> service.linkPhone(code, caller));
 			if (token == null)
 				throw new HttpError(403, "That code is wrong or has expired. Right-click with an Off-Site Link for a new one.");
 			JsonObject json = new JsonObject();
@@ -188,6 +191,35 @@ public class WebServer {
 					throw new HttpError(404, "That's already gone");
 				return new JsonObject();
 			}
+			case "/api/saved/add" -> {
+				JsonObject body = body(exchange);
+				UUID id = uuid(body, "id");
+				String name = string(body, "name");
+				String address = string(body, "address");
+				List<OrderLine> lines = orderLines(body);
+				switch (onServer(() -> service.saveOrder(player.getId(), id, name, lines, address))) {
+					case OK -> {}
+					case GONE -> throw new HttpError(404, "Something in this order isn't in stock any more");
+					case BAD_ORDER -> throw new HttpError(400, "That order isn't valid");
+					case BAD_NAME -> throw new HttpError(400, "Names need 1 to " + OffsiteService.MAX_NAME_LENGTH + " characters");
+					case NAME_TAKEN -> throw new HttpError(409, "You already use that name");
+					case TOO_MANY -> throw new HttpError(409, "This stock list already has " + OffsiteService.MAX_SAVED_ORDERS + " saved orders");
+				}
+				return new JsonObject();
+			}
+			case "/api/saved/send" -> {
+				UUID id = uuid(body(exchange), "id");
+				checkSent(onServer(() -> service.sendSaved(player.getId(), id)));
+				return new JsonObject();
+			}
+			case "/api/train" -> {
+				JsonObject body = body(exchange);
+				UUID id = uuid(body, "id");
+				boolean paused = bool(body, "paused");
+				if (!onServer(() -> service.setTrainPaused(player.getId(), id, paused)))
+					throw new HttpError(404, "That train has no schedule to pause");
+				return new JsonObject();
+			}
 			case "/api/rename" -> {
 				JsonObject body = body(exchange);
 				UUID id = uuid(body, "id");
@@ -211,15 +243,7 @@ public class WebServer {
 				UUID id = uuid(body, "id");
 				String address = string(body, "address");
 				List<OrderLine> lines = orderLines(body);
-				switch (onServer(() -> service.order(player.getId(), id, lines, address))) {
-					case SENT -> {}
-					case GONE -> throw new HttpError(404, "That stock list is gone");
-					case LOCKED -> throw new HttpError(403, "Its owner has locked this stock network");
-					case BAD_ORDER -> throw new HttpError(400, "That order isn't valid");
-					case TOO_BIG -> throw new HttpError(400, "That's more than 100 packages. Split it into smaller orders.");
-					case NOT_ENOUGH -> throw new HttpError(409, "There isn't enough in stock any more. Nothing was sent.");
-					case BUSY -> throw new HttpError(409, "The packagers are backed up. Nothing was sent. Try again soon.");
-				}
+				checkSent(onServer(() -> service.order(player.getId(), id, lines, address)));
 				return new JsonObject();
 			}
 			case "/api/unlink" -> {
@@ -249,6 +273,28 @@ public class WebServer {
 			Offsite.LOGGER.error("Phone request failed", e.getCause());
 			throw new HttpError(500, "Something broke. The server log has details.");
 		}
+	}
+
+	private static void checkSent(OrderResult result) throws HttpError {
+		switch (result) {
+			case SENT -> {}
+			case GONE -> throw new HttpError(404, "That's already gone");
+			case LOCKED -> throw new HttpError(403, "Its owner has locked this stock network");
+			case BAD_ORDER -> throw new HttpError(400, "That order isn't valid");
+			case TOO_BIG -> throw new HttpError(400, "That's more than 100 packages. Split it into smaller orders.");
+			case NOT_ENOUGH -> throw new HttpError(409, "There isn't enough in stock. Nothing was sent.");
+			case BUSY -> throw new HttpError(409, "The packagers are backed up. Nothing was sent. Try again soon.");
+		}
+	}
+
+	/**
+	 * Who is asking, to count wrong codes. Behind a reverse proxy everyone has the proxy's address, so take its word.
+	 * Someone on the home network could make this up, but then still runs into the limit for everybody together.
+	 */
+	static String caller(HttpExchange exchange) {
+		InetAddress address = exchange.getRemoteAddress().getAddress();
+		String forwarded = exchange.getRequestHeaders().getFirst("X-Real-IP");
+		return forwarded != null && LocalNetwork.contains(address) ? forwarded : address.getHostAddress();
 	}
 
 	private static String token(HttpExchange exchange) throws HttpError {

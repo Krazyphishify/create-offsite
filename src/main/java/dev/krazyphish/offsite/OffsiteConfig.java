@@ -15,6 +15,11 @@ public class OffsiteConfig {
 			"Traffic is plain HTTP, so put it behind HTTPS or a VPN before using it away from home.")
 		.define("localNetworkOnly", true);
 
+	public static final ModConfigSpec.ConfigValue<String> PUBLIC_ADDRESS = BUILDER
+		.comment("The full address players should open on their phones, such as \"https://offsite.example.com\".",
+			"Only used to show it in the game. Leave it empty to show the port instead.")
+		.define("publicAddress", "");
+
 	public static final ModConfigSpec.BooleanValue OPERATORS_ONLY = BUILDER
 		.comment("Only operators can use the Off-Site Link item, or a phone linked with it.")
 		.define("operatorsOnly", false);

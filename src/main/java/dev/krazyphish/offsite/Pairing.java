@@ -16,7 +16,10 @@ import java.util.function.LongSupplier;
 /** Short-lived, single-use codes that tie a phone to whoever ran the command in game. */
 public class Pairing<T> {
 	public static final long CODE_LIFETIME_MS = 5 * 60_000;
+	/** Per caller, so a stranger guessing at a public address can't stop anyone else from linking. */
 	public static final int MAX_FAILURES = 10;
+	/** From everybody together, in case someone keeps changing address. */
+	public static final int MAX_TOTAL_FAILURES = 100;
 	public static final long FAILURE_WINDOW_MS = 60_000;
 	static final int CODE_LENGTH = 8;
 	/** No 0/O, 1/I/L: these get typed by hand. */
@@ -26,9 +29,11 @@ public class Pairing<T> {
 
 	private record Pending<T>(T owner, long expiresAt) {}
 
+	private record Failure(String caller, long at) {}
+
 	private final LongSupplier clock;
 	private final Map<String, Pending<T>> codes = new HashMap<>();
-	private final Deque<Long> failures = new ArrayDeque<>();
+	private final Deque<Failure> failures = new ArrayDeque<>();
 
 	public Pairing(LongSupplier clock) {
 		this.clock = clock;
@@ -44,23 +49,24 @@ public class Pairing<T> {
 		return code.toString();
 	}
 
-	/** True once too many wrong codes have come in lately; nothing is accepted until the window passes. */
-	public synchronized boolean throttled() {
+	/** True once this caller has sent too many wrong codes lately; nothing is accepted from it until the window passes. */
+	public synchronized boolean throttled(String caller) {
 		long now = clock.getAsLong();
-		while (!failures.isEmpty() && now - failures.peekFirst() >= FAILURE_WINDOW_MS)
+		while (!failures.isEmpty() && now - failures.peekFirst().at() >= FAILURE_WINDOW_MS)
 			failures.removeFirst();
-		return failures.size() >= MAX_FAILURES;
+		return failures.size() >= MAX_TOTAL_FAILURES
+			|| failures.stream().filter(f -> f.caller().equals(caller)).count() >= MAX_FAILURES;
 	}
 
 	/** Uses up the code. Null if it is wrong, spent or expired, or while throttled. */
-	public synchronized T redeem(String input) {
-		if (throttled())
+	public synchronized T redeem(String input, String caller) {
+		if (throttled(caller))
 			return null;
 		long now = clock.getAsLong();
 		codes.values().removeIf(p -> now >= p.expiresAt());
 		Pending<T> pending = codes.remove(normalise(input));
 		if (pending == null) {
-			failures.addLast(now);
+			failures.addLast(new Failure(caller, now));
 			return null;
 		}
 		return pending.owner();

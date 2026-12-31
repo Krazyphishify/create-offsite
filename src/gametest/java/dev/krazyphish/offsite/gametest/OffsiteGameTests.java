@@ -38,6 +38,7 @@ import dev.krazyphish.offsite.Offsite;
 import dev.krazyphish.offsite.OffsiteConfig;
 import dev.krazyphish.offsite.OffsiteData;
 import dev.krazyphish.offsite.OffsiteService;
+import dev.krazyphish.offsite.Pairing;
 import dev.krazyphish.offsite.PhoneSwitch;
 import dev.krazyphish.offsite.OffsiteNetwork;
 import dev.krazyphish.offsite.OffsiteService.AddResult;
@@ -47,6 +48,7 @@ import dev.krazyphish.offsite.OffsiteService.AlertResult;
 import dev.krazyphish.offsite.OffsiteService.OrderLine;
 import dev.krazyphish.offsite.OffsiteService.OrderResult;
 import dev.krazyphish.offsite.OffsiteService.RenameResult;
+import dev.krazyphish.offsite.OffsiteService.SaveResult;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
@@ -236,7 +238,7 @@ public class OffsiteGameTests {
 				add(t, owner, LINK);
 				Offsite.service().setSwitch(owner, firstId(owner, "switches"), true);
 				OffsiteService service = Offsite.service();
-				String token = service.linkPhone(service.pairing.issue(new GameProfile(owner, "Tester")));
+				String token = service.linkPhone(service.pairing.issue(new GameProfile(owner, "Tester")), "phone");
 
 				var registries = t.getLevel().registryAccess();
 				CompoundTag saved = OffsiteData.get(t.getLevel().getServer()).save(new CompoundTag(), registries);
@@ -652,6 +654,95 @@ public class OffsiteGameTests {
 		});
 	}
 
+	@GameTest(template = "empty", timeoutTicks = 200)
+	public static void savedOrdersCanBeSentAgain(GameTestHelper t) {
+		UUID owner = UUID.randomUUID();
+		warehouse(t);
+		t.startSequence().thenIdle(30)
+			.thenExecute(() -> {
+				add(t, owner, STOCK_LINK);
+				OffsiteService service = Offsite.service();
+				UUID stock = firstId(owner, "stocks");
+				List<OrderLine> lines = List.of(new OrderLine(key(owner, "Diamond"), 40), new OrderLine(key(owner, "Cogwheel"), 1));
+				same(t, SaveResult.GONE, service.saveOrder(UUID.randomUUID(), stock, "Weekly", lines, "Home"), "stranger");
+				same(t, SaveResult.BAD_NAME, service.saveOrder(owner, stock, " ", lines, "Home"), "no name");
+				same(t, SaveResult.BAD_ORDER, service.saveOrder(owner, stock, "Weekly", lines, " "), "no address");
+				same(t, SaveResult.BAD_ORDER, service.saveOrder(owner, stock, "Weekly", List.of(), "Home"), "nothing in it");
+				same(t, SaveResult.GONE, service.saveOrder(owner, stock, "Weekly", List.of(new OrderLine("minecraft:dirt#0", 1)), "Home"), "not in stock");
+				same(t, SaveResult.OK, service.saveOrder(owner, stock, " Weekly ", lines, " Home "), "good one");
+				same(t, SaveResult.NAME_TAKEN, service.saveOrder(owner, stock, "WEEKLY", lines, "Home"), "same name");
+				same(t, 0, state(UUID.randomUUID()).getAsJsonArray("saved").size(), "stranger sees");
+
+				UUID id = firstId(owner, "saved");
+				OffsiteData back = load(OffsiteData.get(t.getLevel().getServer())
+					.save(new CompoundTag(), t.getLevel().registryAccess()), t);
+				var saved = back.savedOrders.stream().filter(o -> o.id().equals(id)).findFirst().orElseThrow();
+				same(t, "Weekly to Home", saved.name() + " to " + saved.address(), "saved");
+				same(t, 40, saved.items().get(0).count(), "saved count");
+				t.assertTrue(saved.items().get(0).item().is(Items.DIAMOND), "saved item");
+
+				same(t, OrderResult.GONE, service.sendSaved(UUID.randomUUID(), id), "stranger sends");
+				same(t, RenameResult.GONE, service.rename(UUID.randomUUID(), id, "Mine"), "stranger renames");
+				same(t, RenameResult.OK, service.rename(owner, id, "Monthly"), "rename");
+				same(t, OrderResult.SENT, service.sendSaved(owner, id), "sent");
+				BarrelBlockEntity barrel = t.getBlockEntity(STOCK_LINK.below(2));
+				same(t, 30, barrel.countItem(Items.DIAMOND), "diamonds left");
+				PackagerBlockEntity packager = t.getBlockEntity(STOCK_LINK.below());
+				same(t, "Home", PackageItem.getAddress(packager.heldBox), "address");
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				OffsiteService service = Offsite.service();
+				UUID id = firstId(owner, "saved");
+				same(t, OrderResult.NOT_ENOUGH, service.sendSaved(owner, id), "30 left, 40 wanted");
+				same(t, 30, t.<BarrelBlockEntity>getBlockEntity(STOCK_LINK.below(2)).countItem(Items.DIAMOND), "nothing taken");
+				LogisticsNetwork network = network(t);
+				network.locked = true;
+				network.owner = UUID.randomUUID();
+				same(t, OrderResult.LOCKED, service.sendSaved(owner, id), "locked");
+				network.locked = false;
+				t.assertFalse(service.remove(UUID.randomUUID(), id), "stranger removes");
+				t.assertTrue(service.remove(owner, id), "removed");
+				same(t, 0, state(owner).getAsJsonArray("saved").size(), "none left");
+				UUID stock = firstId(owner, "stocks");
+				service.saveOrder(owner, stock, "Again", List.of(new OrderLine(key(owner, "Diamond"), 1)), "Home");
+				service.remove(owner, stock);
+				t.assertFalse(OffsiteData.get(t.getLevel().getServer()).savedOrders.stream().anyMatch(o -> o.stock().equals(stock)), "orders go with their list");
+			})
+			.thenSucceed();
+	}
+
+	/** What a real train does is in {@link TrainGameTests}. */
+	@GameTest(template = "empty")
+	public static void onlyScheduledTrainsCanBePaused(GameTestHelper t) {
+		UUID owner = UUID.randomUUID();
+		Train train = new Train(UUID.randomUUID(), owner, null, List.of(), List.of(), false,
+			net.minecraft.network.chat.Component.literal("Ore Express"), TrainIconType.getDefault(), 0);
+		OffsiteService service = Offsite.service();
+		Create.RAILWAYS.trains.put(train.id, train);
+		try {
+			t.assertFalse(service.setTrainPaused(owner, train.id, true), "no schedule, nothing to pause");
+			train.runtime.schedule = new com.simibubi.create.content.trains.schedule.Schedule();
+			train.runtime.paused = false;
+			t.assertFalse(service.setTrainPaused(UUID.randomUUID(), train.id, true), "stranger refused");
+			same(t, "running", trainSchedule(owner), "before");
+			t.assertTrue(service.setTrainPaused(owner, train.id, true), "accepted");
+			t.assertFalse(train.runtime.paused, "not until it is at a station");
+			same(t, "pausing", trainSchedule(owner), "after");
+			t.assertTrue(service.setTrainPaused(owner, train.id, false), "changed our mind");
+			same(t, "running", trainSchedule(owner), "back to running");
+			train.runtime.paused = train.runtime.completed = true;
+			t.assertFalse(service.setTrainPaused(owner, train.id, false), "a finished schedule doesn't restart");
+		} finally {
+			Create.RAILWAYS.trains.remove(train.id);
+		}
+		t.succeed();
+	}
+
+	private static String trainSchedule(UUID owner) {
+		return state(owner).getAsJsonArray("trains").get(0).getAsJsonObject().get("schedule").getAsString();
+	}
+
 	private static String key(UUID owner, String name) {
 		for (var item : Offsite.service().stock(owner, firstId(owner, "stocks")).getAsJsonArray("items"))
 			if (item.getAsJsonObject().get("name").getAsString().equals(name))
@@ -787,6 +878,17 @@ public class OffsiteGameTests {
 
 	private static final HttpClient HTTP = HttpClient.newHttpClient();
 
+	/** As a reverse proxy would pass it on. */
+	private static HttpResponse<String> linkFrom(String caller, String code) {
+		try {
+			return HTTP.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + Offsite.web().port() + "/api/link"))
+				.header("X-Real-IP", caller).POST(HttpRequest.BodyPublishers.ofString("{\"code\":\"" + code + "\"}")).build(),
+				HttpResponse.BodyHandlers.ofString());
+		} catch (Exception e) {
+			throw new RuntimeException(e);
+		}
+	}
+
 	private static HttpResponse<String> http(String path, String token, String body) {
 		HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + Offsite.web().port() + path));
 		if (token != null)
@@ -847,6 +949,11 @@ public class OffsiteGameTests {
 		status(413, http("/api/link", null, " ".repeat(4097)), "too big");
 		status(400, http("/api/link", null, " ".repeat(4096)), "just fits, but isn't json");
 
+		for (int i = 0; i < Pairing.MAX_FAILURES; i++)
+			status(403, linkFrom("203.0.113.9", "WRONG"), "stranger guesses");
+		status(429, linkFrom("203.0.113.9", "WRONG"), "stranger guesses too much");
+		status(403, linkFrom("203.0.113.10", "WRONG"), "someone else can still try");
+
 		HttpResponse<String> linked = http("/api/link", null, "{\"code\":\"" + code + "\"}");
 		status(200, linked, "link");
 		String token = JsonParser.parseString(linked.body()).getAsJsonObject().get("token").getAsString();
@@ -881,6 +988,10 @@ public class OffsiteGameTests {
 		status(400, http("/api/alert", token, "{\"id\":\"" + id + "\",\"key\":\"a\",\"min\":1.5}"), "half a minimum");
 		status(404, http("/api/alert", token, "{\"id\":\"" + id + "\",\"key\":\"a\",\"min\":5}"), "alert on a switch");
 		status(404, http("/api/address/remove", token, "{\"address\":\"Nowhere\"}"), "unknown address");
+		status(404, http("/api/saved/send", token, "{\"id\":\"" + id + "\"}"), "a switch is not a saved order");
+		status(400, http("/api/saved/add", token, "{\"id\":\"" + id + "\",\"name\":\"x\",\"address\":\"Home\"}"), "saved without items");
+		status(404, http("/api/train", token, "{\"id\":\"" + id + "\",\"paused\":true}"), "no such train");
+		status(400, http("/api/train", token, "{\"id\":\"" + id + "\"}"), "pause or not?");
 		status(400, http("/api/rename", token, "{\"id\":\"" + id + "\",\"name\":\"\"}"), "blank name");
 		status(200, http("/api/rename", token, "{\"id\":\"" + id + "\",\"name\":\"Gate\"}"), "rename");
 		status(404, http("/api/remove", token, "{\"id\":\"" + UUID.randomUUID() + "\"}"), "remove unknown");

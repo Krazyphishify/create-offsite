@@ -92,8 +92,12 @@ dialog h2 .icon { width: 48px; height: 48px; background-size: 42px; }
 #itemName { display: flex; align-items: center; gap: 12px; }
 #items em { font-style: normal; color: var(--dim); font-size: .95rem; }
 b { font: 600 1.05rem ui-monospace, monospace; color: var(--glow); font-variant-numeric: tabular-nums; }
-.train { display: block; padding: 14px 16px; }
-.train strong { overflow-wrap: anywhere; }
+.train, .saved { align-items: center; gap: 12px; padding: 12px 12px 12px 16px; }
+.train .label, .saved .label { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.train button, .saved .send { flex: none; min-height: 48px; padding: 0 16px; border: 1px solid var(--edge); border-radius: 8px; background: var(--ground); font-weight: 600; }
+.saved .send { background: var(--brass); color: #231a08; border: 0; }
+.saved .send:disabled { opacity: .6; }
+.saved { padding-right: 0; }
 .train.bad small { color: var(--bad); }
 
 nav { display: flex; gap: 6px; padding: 5px; margin: 16px 0 18px; background: var(--slot); border-radius: 10px; }
@@ -118,9 +122,10 @@ nav button[aria-current=true] { background: var(--plate); color: var(--glow); }
 #places button[aria-pressed=true] { border-color: var(--brass); color: var(--glow); }
 .between { display: flex; justify-content: space-between; align-items: center; }
 .between button { min-height: 44px; padding: 0 4px; background: none; border: 0; color: var(--dim); text-decoration: underline; }
-#lowPart { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--edge); }
-#lowPart div { display: flex; gap: 8px; }
-#lowPart button { flex: none; min-height: 48px; padding: 0 18px; border: 1px solid var(--edge); border-radius: 8px; background: var(--ground); }
+.extra { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--edge); }
+#savedNote { margin: 12px 0 0; }
+.extra div { display: flex; gap: 8px; }
+.extra button { flex: none; min-height: 48px; padding: 0 18px; border: 1px solid var(--edge); border-radius: 8px; background: var(--ground); }
 
 #cart {
 	position: sticky; bottom: calc(env(safe-area-inset-bottom) + 12px); margin-top: 16px;
@@ -182,6 +187,7 @@ footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; t
 			<p id="noStocks" hidden>None yet. In Minecraft, right-click a Stock Link or Stock Ticker with your Off-Site Link.</p>
 			<div id="stock" hidden>
 				<div id="low"></div>
+				<div id="saved"></div>
 				<div id="tools">
 					<select id="which" aria-label="Stock list"></select>
 					<input id="search" type="search" placeholder="Search items" aria-label="Search items">
@@ -208,7 +214,7 @@ footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; t
 			<div class="steps" id="steps"></div>
 			<button class="primary" value="add">Add to order</button>
 		</fieldset>
-		<div id="lowPart">
+		<div class="extra">
 			<label for="min">Warn me when there are fewer than</label>
 			<div>
 				<input id="min" type="number" inputmode="numeric" min="0" max="1000000" step="1" placeholder="No warning">
@@ -228,6 +234,14 @@ footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; t
 		<datalist id="addresses"></datalist>
 		<p class="wrong" role="alert" hidden></p>
 		<button class="primary">Send order</button>
+		<div class="extra">
+			<label for="saveName">Save it to send again later</label>
+			<div>
+				<input id="saveName" maxlength="32" autocomplete="off" placeholder="Name this order">
+				<button id="save" type="button">Save</button>
+			</div>
+			<p id="savedNote" role="status" hidden></p>
+		</div>
 		<button class="plain" type="button" data-close>Keep browsing</button>
 	</form></dialog>
 
@@ -356,6 +370,34 @@ function renderSensors(list) {
 	$("sensorPart").hidden = !list.length;
 }
 
+function renderSaved(list) {
+	sync($("saved"), list.filter(o => o.stock === $("which").value), o => o.id, o => {
+		const card = make("div", "card saved"), label = make("span", "label"), send = make("button", "send", "Send"), edit = make("button", "edit", "•••");
+		label.append(make("span", "name"), make("small"));
+		send.type = edit.type = "button";
+		send.onclick = async () => {
+			send.disabled = true;
+			try {
+				await call("/api/saved/send", { id: o.id });
+				problem();
+				done(card.querySelector(".name").textContent + " sent to " + o.address + ".");
+				setTimeout(refresh, 400);
+			} catch (e) { problem(e.message); }
+			scrollTo(0, 0);
+			// Long enough that an eager double tap doesn't order twice.
+			setTimeout(() => send.disabled = false, 1500);
+		};
+		edit.onclick = () => openEdit(o.id, card.querySelector(".name").textContent);
+		card.append(label, send, edit);
+		return card;
+	}, (card, o) => {
+		card.querySelector(".name").textContent = o.name;
+		card.querySelector("small").textContent = o.items.map(i => number.format(i.count) + " " + i.name).join(", ") + " to " + o.address;
+		card.querySelector(".send").setAttribute("aria-label", "Send " + o.name);
+		card.querySelector(".edit").setAttribute("aria-label", "Change " + o.name);
+	});
+}
+
 function renderLow(list, stocks) {
 	const button = document.querySelector("[data-tab=stock]");
 	button.textContent = list.length ? "Stock (" + list.length + ")" : "Stock";
@@ -375,7 +417,7 @@ function renderLow(list, stocks) {
 }
 
 function trainText(t) {
-	const schedule = { none: "No schedule", done: "Schedule finished", paused: "Schedule paused", running: "" }[t.schedule];
+	const schedule = { none: "No schedule", done: "Schedule finished", paused: "Schedule paused", pausing: "Will wait at its next station", running: "" }[t.schedule];
 	const where = t.derailed ? "Derailed" + (t.to ? " on the way to " + t.to : "")
 		: t.to ? (t.signal ? "Waiting at a signal, " : "Heading to " + t.to + ", ") + number.format(t.distance) + " blocks " + (t.signal ? "from " + t.to : "to go")
 		: t.at ? "At " + t.at : t.speed > 0.1 ? "Moving" : "Stopped";
@@ -383,14 +425,27 @@ function trainText(t) {
 }
 
 function renderTrains(list) {
-	sync($("trains"), list, t => t.id, () => {
-		const card = make("div", "card train");
-		card.append(make("strong"), make("small"));
+	sync($("trains"), list, t => t.id, t => {
+		const card = make("div", "card train"), label = make("span", "label"), button = make("button");
+		label.append(make("span", "name"), make("small"));
+		button.type = "button";
+		button.onclick = async () => {
+			button.disabled = true;
+			try { await call("/api/train", { id: t.id, paused: button.dataset.pause === "1" }); await refresh(); }
+			catch (e) { problem(e.message); }
+			button.disabled = false;
+		};
+		card.append(label, button);
 		return card;
 	}, (card, t) => {
 		card.classList.toggle("bad", t.derailed);
-		card.firstChild.textContent = t.name;
-		card.lastChild.textContent = trainText(t);
+		const button = card.lastChild, running = t.schedule === "running";
+		card.querySelector(".name").textContent = t.name;
+		card.querySelector("small").textContent = trainText(t);
+		button.hidden = t.schedule === "none" || t.schedule === "done";
+		button.dataset.pause = running ? "1" : "";
+		button.textContent = running ? "Pause" : t.schedule === "pausing" ? "Keep going" : "Resume";
+		button.setAttribute("aria-label", button.textContent + ": " + t.name);
 	});
 	$("noTrains").hidden = list.length > 0;
 }
@@ -598,6 +653,7 @@ $("cart").onclick = () => {
 	if (!$("address").value) $("address").value = known[0] || "";
 	removingPlaces = false;
 	renderPlaces();
+	$("savedNote").hidden = true;
 	openForm($("orderBox"));
 };
 $("orderBox").querySelector("form").onsubmit = event => {
@@ -616,6 +672,26 @@ $("orderBox").querySelector("form").onsubmit = event => {
 };
 
 // Renaming and removing
+
+let savedOrders = [];
+$("save").onclick = async () => {
+	const box = $("orderBox"), name = $("saveName").value.trim(), address = $("address").value.trim();
+	$("savedNote").hidden = true;
+	wrong(box);
+	if (!address) return wrong(box, "Pick an address first, so it knows where to go.");
+	if (!name) return wrong(box, "Give it a name first.");
+	$("save").disabled = true;
+	try {
+		await call("/api/saved/add", { id: $("which").value, name, address, items: [...cartNow()].map(([key, l]) => ({ key, count: l.count })) });
+		$("saveName").value = "";
+		$("savedNote").textContent = name + " is saved. It's at the top of this stock list.";
+		$("savedNote").hidden = false;
+		refresh();
+	} catch (e) { token ? wrong(box, e.message) : box.close(); }
+	$("save").disabled = false;
+};
+// Enter here means save, not send.
+$("saveName").onkeydown = event => { if (event.key === "Enter") { event.preventDefault(); $("save").click(); } };
 
 let places = [], removingPlaces = false;
 /** The addresses taken from clipboards: tap to pick one, or to drop it while editing the list. */
@@ -695,6 +771,7 @@ async function refresh() {
 		$("noSwitches").hidden = state.switches.length + state.sensors.length > 0;
 		renderStockPicker(state.stocks);
 		renderLow(state.low, state.stocks);
+		renderSaved(savedOrders = state.saved);
 		renderTrains(state.trains);
 		if (tab === "stock" && state.stocks.length) {
 			const id = $("which").value, result = await call("/api/stock", { id });
@@ -726,7 +803,7 @@ $("unlink").onclick = async () => {
 	catch (e) { problem(e.message); }
 };
 $("search").oninput = renderStock;
-$("which").onchange = () => { stock = null; $("items").replaceChildren(); refresh(); };
+$("which").onchange = () => { stock = null; $("items").replaceChildren(); renderSaved(savedOrders); refresh(); };
 document.addEventListener("visibilitychange", () => { if (token && !document.hidden) refresh(); });
 token ? refresh() : showLogin();
 </script>

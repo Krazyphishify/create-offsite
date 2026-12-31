@@ -30,6 +30,12 @@ public class OffsiteData extends SavedData {
 	/** Flags an item on that stock list once there are fewer than this many. */
 	public record Alert(UUID stock, ItemStack item, int min) {}
 
+	public record OrderItem(ItemStack item, int count) {}
+
+	/** An order to send again from the same stock list. */
+	public record SavedOrder(UUID id, UUID stock, String name, String address, List<OrderItem> items) {}
+
+	public final List<SavedOrder> savedOrders = new ArrayList<>();
 	/** Where each player can send orders, in the order they were added. */
 	public final Map<UUID, List<String>> addresses = new HashMap<>();
 	public final List<Alert> alerts = new ArrayList<>();
@@ -67,6 +73,18 @@ public class OffsiteData extends SavedData {
 			// The item's mod is gone, so there is nothing left to run out of.
 			if (!item.isEmpty())
 				data.alerts.add(new Alert(a.getUUID("Stock"), item, a.getInt("Min")));
+		}
+		for (Tag t : tag.getList("SavedOrders", Tag.TAG_COMPOUND)) {
+			CompoundTag o = (CompoundTag) t;
+			List<OrderItem> items = new ArrayList<>();
+			for (Tag i : o.getList("Items", Tag.TAG_COMPOUND))
+				items.add(new OrderItem(ItemStack.parseOptional(registries, ((CompoundTag) i).getCompound("Item")),
+					((CompoundTag) i).getInt("Count")));
+			if (items.stream().anyMatch(i -> i.item().isEmpty())) {
+				Offsite.LOGGER.warn("Dropping saved order '{}': one of its items no longer exists", o.getString("Name"));
+				continue;
+			}
+			data.savedOrders.add(new SavedOrder(o.getUUID("Id"), o.getUUID("Stock"), o.getString("Name"), o.getString("Address"), items));
 		}
 		for (Tag t : tag.getList("Addresses", Tag.TAG_COMPOUND)) {
 			CompoundTag a = (CompoundTag) t;
@@ -107,6 +125,25 @@ public class OffsiteData extends SavedData {
 			alertList.add(t);
 		}
 		tag.put("Alerts", alertList);
+
+		ListTag orderList = new ListTag();
+		for (SavedOrder o : savedOrders) {
+			ListTag items = new ListTag();
+			for (OrderItem i : o.items()) {
+				CompoundTag item = new CompoundTag();
+				item.put("Item", i.item().save(registries));
+				item.putInt("Count", i.count());
+				items.add(item);
+			}
+			CompoundTag t = new CompoundTag();
+			t.putUUID("Id", o.id());
+			t.putUUID("Stock", o.stock());
+			t.putString("Name", o.name());
+			t.putString("Address", o.address());
+			t.put("Items", items);
+			orderList.add(t);
+		}
+		tag.put("SavedOrders", orderList);
 
 		ListTag addressList = new ListTag();
 		addresses.forEach((player, list) -> {

@@ -9,7 +9,8 @@ Control your [Create](https://modrinth.com/mod/create) factory from your real ph
 - **Low-stock warnings:** set a minimum for an item, and the page flags it when you drop below.
 - **Sensors:** read the signal on a Redstone Link, such as how full a tank is.
 - **Orders:** pick items on your phone and have them packaged and sent to an address.
-- **Trains:** see where your trains are and where they are headed.
+- **Saved orders:** keep an order and send it again with one tap.
+- **Trains:** see where your trains are and where they are headed, and pause or resume their schedules.
 
 Early version: it has automated tests, but little real-world play yet. Back up your world first.
 
@@ -53,7 +54,7 @@ Good to know:
 - Clipboard addresses follow Create's own rule: every unticked line that starts with `#`. If you change the clipboard, right-click it again to add the new ones.
 - Orders are all or nothing. If there isn't enough in stock, or the packagers are backed up, nothing is sent.
 - One order can hold 9 different items and up to 100 packages.
-- You see the trains you assembled yourself.
+- You see the trains you assembled yourself. A paused train finishes its trip first and waits at that station; it never stops between stations.
 - Machines in unloaded chunks don't run, and their stock can't be counted. Use a chunk loader for anything you want to reach while nobody is nearby.
 
 ## Settings
@@ -64,14 +65,27 @@ In `config/offsite-common.toml`:
 | --- | --- | --- |
 | `port` | `25590` | Port for the page. Restart to apply. |
 | `localNetworkOnly` | `true` | Refuses connections from outside private address ranges |
+| `publicAddress` | empty | The address to show players in the game, such as `https://offsite.example.com`. Doesn't open anything up by itself. |
 | `operatorsOnly` | `false` | Only operators can use the item or a linked phone |
 
 ## Security
 
-- The page uses plain HTTP. **Don't forward the port to the internet.** To use it away from home, use a VPN or an HTTPS reverse proxy.
+- The page uses plain HTTP. **Don't forward the port to the internet.** To use it away from home, use a VPN or an HTTPS reverse proxy (see below).
 - `localNetworkOnly` is a safety net, not a firewall. A proxy or some Docker setups can make outside traffic look local.
-- Codes work once and expire after 5 minutes. Ten wrong codes in a minute block linking for up to a minute.
+- Codes work once and expire after 5 minutes. After ten wrong codes in a minute, that address has to wait up to a minute. A hundred wrong codes a minute from everybody together pause linking for all.
 - Players only see and control what they added themselves. Networks locked by someone else stay locked.
+
+## Using it away from home
+
+Put the page behind a reverse proxy with HTTPS, and point the proxy at port `25590`. Keep that port itself closed on your router.
+
+- Have the proxy set the `X-Real-IP` header to the visitor's address (nginx: `proxy_set_header X-Real-IP $remote_addr;`). Wrong codes are counted by that address.
+- `localNetworkOnly` can stay on if the proxy reaches the server from a private address, which is usual.
+- Set `publicAddress`, so the game shows players the right address.
+
+[`docs/offsite.subdomain.conf`](docs/offsite.subdomain.conf) is an example for SWAG.
+
+Anyone can open the page then, but it shows nothing without a linked phone.
 
 ## Building
 

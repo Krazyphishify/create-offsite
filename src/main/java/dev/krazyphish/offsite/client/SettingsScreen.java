@@ -78,7 +78,7 @@ public class SettingsScreen extends Screen {
 		top = (height - HEIGHT) / 2;
 		if (!settings.code().isEmpty()) {
 			addRenderableWidget(Button.builder(Component.translatable("offsite.screen.settings"), b -> {
-				settings = new Settings("", "", settings.port(), settings.phones(), settings.entries());
+				settings = new Settings("", "", settings.reach(), settings.phones(), settings.entries());
 				rebuildWidgets();
 			}).bounds(left + 18, top + HEIGHT - 40, WIDTH - 36, 20).build());
 			return;
@@ -99,7 +99,7 @@ public class SettingsScreen extends Screen {
 
 		Button link = addRenderableWidget(Button.builder(Component.translatable("offsite.screen.link"),
 			b -> send(Kind.NEW_CODE, Util.NIL_UUID, "")).bounds(left + 18, top + HEIGHT - 40, 78, 20).build());
-		link.active = settings.port() != 0;
+		link.active = settings.reach().port() != 0;
 		Button unlink = addRenderableWidget(Button.builder(Component.translatable("offsite.screen.unlink"), b -> {
 			if (unlinkArmed)
 				send(Kind.UNLINK_PHONES, Util.NIL_UUID, "");
@@ -228,7 +228,7 @@ public class SettingsScreen extends Screen {
 		if (settings.entries().isEmpty())
 			wrapped(g, Component.translatable("offsite.screen.empty"), top + 42, DIM);
 
-		if (settings.port() == 0)
+		if (settings.reach().port() == 0)
 			wrapped(g, Component.translatable("offsite.screen.down"), top + HEIGHT - 72, BAD);
 		else if (!settings.notice().isEmpty())
 			wrapped(g, Component.translatable(settings.notice()), top + HEIGHT - 62, BAD);
@@ -246,14 +246,16 @@ public class SettingsScreen extends Screen {
 		return y;
 	}
 
-	/** We only know the real address if you joined by a home network IP. Anything else may not lead to the page. */
+	/** Without a configured address, we only know it if you joined by a home network IP. Anything else may not lead to the page. */
 	private Component pageAddress() {
+		if (!settings.reach().address().isEmpty())
+			return Component.literal(settings.reach().address()).withColor(GLOW);
 		var server = Minecraft.getInstance().getCurrentServer();
 		if (server != null) {
 			String host = server.ip.split(":")[0];
 			if (host.matches("(192\\.168|10\\.\\d+|172\\.(1[6-9]|2\\d|3[01]))\\.\\d+\\.\\d+"))
-				return Component.literal("http://" + host + ":" + settings.port()).withColor(GLOW);
+				return Component.literal("http://" + host + ":" + settings.reach().port()).withColor(GLOW);
 		}
-		return Component.translatable("offsite.screen.generic_address", String.valueOf(settings.port())).withColor(GLOW);
+		return Component.translatable("offsite.screen.generic_address", String.valueOf(settings.reach().port())).withColor(GLOW);
 	}
 }
