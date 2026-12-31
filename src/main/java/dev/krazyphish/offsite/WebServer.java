@@ -6,6 +6,7 @@ import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -138,6 +139,19 @@ public class WebServer {
 				if (stock == null)
 					throw new HttpError(404, "That stock list is gone");
 				return stock;
+			}
+			case "/api/icons" -> {
+				if (!(body(exchange).get("ids") instanceof JsonArray ids))
+					throw new HttpError(400, "Missing \"ids\"");
+				return onServer(() -> {
+					JsonObject icons = new JsonObject();
+					for (JsonElement id : ids) {
+						byte[] png = id.isJsonPrimitive() ? service.icons.get(player.getId(), id.getAsString()) : null;
+						if (png != null)
+							icons.addProperty(id.getAsString(), Base64.getEncoder().encodeToString(png));
+					}
+					return icons;
+				});
 			}
 			case "/api/switch" -> {
 				JsonObject body = body(exchange);
@@ -276,7 +290,7 @@ public class WebServer {
 		headers.set("X-Content-Type-Options", "nosniff");
 		headers.set("Referrer-Policy", "no-referrer");
 		headers.set("Content-Security-Policy",
-			"default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'");
+			"default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'");
 		exchange.sendResponseHeaders(status, bytes.length);
 		exchange.getResponseBody().write(bytes);
 	}

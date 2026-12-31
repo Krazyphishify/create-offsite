@@ -6,11 +6,13 @@ import java.util.UUID;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.codec.NeoForgeStreamCodecs;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
@@ -54,8 +56,43 @@ public class OffsiteNetwork {
 		}
 	}
 
+	public record WantedIcon(String id, ItemStack stack) {
+		static final StreamCodec<RegistryFriendlyByteBuf, WantedIcon> CODEC = StreamCodec.composite(
+			ByteBufCodecs.STRING_UTF8, WantedIcon::id, ItemStack.STREAM_CODEC, WantedIcon::stack, WantedIcon::new);
+	}
+
+	/** Asks a player's game to draw some items. */
+	public record IconRequest(List<WantedIcon> icons) implements CustomPacketPayload {
+		public static final Type<IconRequest> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(Offsite.ID, "icon_request"));
+		static final StreamCodec<RegistryFriendlyByteBuf, IconRequest> CODEC =
+			WantedIcon.CODEC.apply(ByteBufCodecs.list()).map(IconRequest::new, IconRequest::icons);
+
+		@Override
+		public Type<IconRequest> type() {
+			return TYPE;
+		}
+	}
+
+	public record IconUpload(String id, byte[] png) implements CustomPacketPayload {
+		public static final Type<IconUpload> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(Offsite.ID, "icon_upload"));
+		static final StreamCodec<ByteBuf, IconUpload> CODEC = StreamCodec.composite(
+			ByteBufCodecs.stringUtf8(64), IconUpload::id, ByteBufCodecs.byteArray(Icons.MAX_BYTES), IconUpload::png,
+			IconUpload::new);
+
+		@Override
+		public Type<IconUpload> type() {
+			return TYPE;
+		}
+	}
+
 	static void register(RegisterPayloadHandlersEvent event) {
-		var registrar = event.registrar("1");
+		var registrar = event.registrar("2");
+		registrar.playToClient(IconRequest.TYPE, IconRequest.CODEC,
+			(request, context) -> dev.krazyphish.offsite.client.IconPainter.request(request));
+		registrar.playToServer(IconUpload.TYPE, IconUpload.CODEC, (upload, context) -> {
+			if (Offsite.service() != null)
+				Offsite.service().icons.accept(context.player().getUUID(), upload.id(), upload.png());
+		});
 		registrar.playToClient(Settings.TYPE, Settings.CODEC,
 			(settings, context) -> dev.krazyphish.offsite.client.SettingsScreen.show(settings));
 		registrar.playToServer(Action.TYPE, Action.CODEC,

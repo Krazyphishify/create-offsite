@@ -448,6 +448,22 @@ public class OffsiteGameTests {
 		t.succeed();
 	}
 
+	@GameTest(template = "empty")
+	public static void iconIdsFollowLooksNotWear(GameTestHelper t) {
+		OffsiteService service = Offsite.service();
+		ItemStack sword = new ItemStack(Items.DIAMOND_SWORD);
+		ItemStack worn = sword.copy();
+		worn.setDamageValue(100);
+		ItemStack dyed = new ItemStack(Items.LEATHER_HELMET);
+		dyed.set(net.minecraft.core.component.DataComponents.DYED_COLOR, new net.minecraft.world.item.component.DyedItemColor(0xFF0000, true));
+		same(t, service.iconId(sword), service.iconId(sword.copyWithCount(1)), "same item");
+		same(t, 32, service.iconId(sword).length(), "id length");
+		t.assertFalse(service.iconId(sword).equals(service.iconId(new ItemStack(Items.IRON_SWORD))), "other item");
+		t.assertFalse(service.iconId(dyed).equals(service.iconId(new ItemStack(Items.LEATHER_HELMET))), "dyed");
+		same(t, service.iconId(sword), service.iconId(worn), "worn");
+		t.succeed();
+	}
+
 	private static String key(UUID owner, String name) {
 		for (var item : Offsite.service().stock(owner, firstId(owner, "stocks")).getAsJsonArray("items"))
 			if (item.getAsJsonObject().get("name").getAsString().equals(name))
@@ -663,6 +679,11 @@ public class OffsiteGameTests {
 		status(404, http("/api/switch", token, "{\"id\":\"" + UUID.randomUUID() + "\",\"on\":true}"), "unknown id");
 		status(404, http("/api/stock", token, "{\"id\":\"" + id + "\"}"), "a switch is not a stock list");
 		status(404, http("/api/other", token, null), "unknown path");
+		status(400, http("/api/icons", token, "{}"), "icons without ids");
+		HttpResponse<String> icons = http("/api/icons", token, "{\"ids\":[\"../secret\",{},5]}");
+		status(200, icons, "unknown icons");
+		if (!icons.body().equals("{}"))
+			throw new IllegalStateException("wrong icons " + icons.body());
 		status(400, http("/api/order", token, "{\"id\":\"" + id + "\",\"address\":\"Home\"}"), "order without items");
 		status(400, http("/api/order", token, "{\"id\":\"" + id + "\",\"address\":\"Home\",\"items\":[{\"key\":\"a\",\"count\":1.5}]}"), "half an item");
 		status(400, http("/api/order", token, "{\"id\":\"" + id + "\",\"address\":\"Home\",\"items\":[{\"key\":\"a\",\"count\":99999999999}]}"), "huge order");

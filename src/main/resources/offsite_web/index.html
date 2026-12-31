@@ -82,6 +82,14 @@ code { color: var(--text); background: var(--slot); padding: 2px 6px; border-rad
 	padding: 8px 2px; background: none; border: 0; text-align: left;
 }
 #items span { overflow-wrap: anywhere; min-width: 0; }
+#items button > span { flex: 1; }
+#items button { gap: 12px; }
+.icon {
+	flex: none; width: 36px; height: 36px; border-radius: 6px; background: var(--slot) center / 32px no-repeat;
+	display: grid; place-items: center; color: var(--dim); font-weight: 600; image-rendering: auto;
+}
+dialog h2 .icon { width: 48px; height: 48px; background-size: 42px; }
+#itemName { display: flex; align-items: center; gap: 12px; }
 #items em { font-style: normal; color: var(--dim); font-size: .95rem; }
 b { font: 600 1.05rem ui-monospace, monospace; color: var(--glow); font-variant-numeric: tabular-nums; }
 .train { display: block; padding: 14px 16px; }
@@ -110,8 +118,9 @@ dialog input { width: 100%; min-height: 48px; padding: 0 12px; background: var(-
 .danger { color: var(--bad); }
 .wrong { color: var(--bad); margin: 12px 0 0; }
 #lines { list-style: none; margin: 0 0 16px; padding: 0; }
-#lines li { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--edge); }
+#lines li { display: flex; align-items: center; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--edge); }
 #lines span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#lines .icon { flex: none; }
 #lines button { width: 48px; min-height: 48px; border: 0; background: none; color: var(--dim); }
 #done { background: #27402f; color: #cdf0d5; padding: 12px 14px; border-radius: 8px; margin-bottom: 16px; }
 #stockNote { font-size: .95rem; margin: 10px 0; }
@@ -345,13 +354,14 @@ function renderStock() {
 		const row = make("li"), button = make("button"), label = make("span");
 		button.type = "button";
 		label.append(make("span"), make("em"));
-		button.append(label, make("b"));
+		button.append(make("div", "icon"), label, make("b"));
 		button.onclick = () => openItem(i.key);
 		row.append(button);
 		return row;
 	}, (row, i) => {
 		const [name, ordered] = row.querySelector("span").children, line = cart.get(i.key);
 		name.textContent = i.name;
+		paintIcon(row.querySelector(".icon"), i);
 		ordered.textContent = line ? "  " + number.format(line.count) + " in order" : "";
 		row.querySelector("b").textContent = i.endless ? "∞" : number.format(i.count);
 	});
@@ -368,6 +378,41 @@ function renderStock() {
 	$("stockNote").hidden = !note;
 }
 
+// Item pictures
+
+const ICONS_PER_CALL = 60;
+/** Icon id to image, or to null while we wait for it. */
+const icons = new Map();
+
+function icon(item) {
+	return paintIcon(make("div", "icon"), item);
+}
+
+/** Shows the item's first letter until its picture is here. */
+function paintIcon(el, item) {
+	const image = icons.get(item.icon);
+	el.textContent = image ? "" : item.name.charAt(0).toUpperCase();
+	el.style.backgroundImage = image ? "url(" + image + ")" : "";
+	el.setAttribute("aria-hidden", "true");
+	return el;
+}
+
+async function loadIcons() {
+	const missing = [...new Set(stock.items.map(i => i.icon).filter(id => id && !icons.has(id)))];
+	for (let i = 0; i < missing.length; i += ICONS_PER_CALL) {
+		const ids = missing.slice(i, i + ICONS_PER_CALL);
+		ids.forEach(id => icons.set(id, null));
+		try {
+			const found = await call("/api/icons", { ids });
+			for (const id in found) icons.set(id, "data:image/png;base64," + found[id]);
+		} catch {
+			ids.forEach(id => icons.delete(id));
+			return;
+		}
+		renderStock();
+	}
+}
+
 // Ordering
 
 function cartNow() {
@@ -382,7 +427,7 @@ function openItem(key) {
 	if (!cart.has(key) && cart.size >= MAX_LINES) return problem("An order can hold " + MAX_LINES + " different items. Send this one first.");
 	const most = item.most, amount = $("amount"), box = $("itemBox");
 	const set = n => { amount.value = Math.max(1, Math.min(most, n)); };
-	$("itemName").textContent = item.name;
+	$("itemName").replaceChildren(icon(item), make("span", "", item.name));
 	$("itemStock").textContent = "Up to " + number.format(most) + ".";
 	amount.max = most;
 	set(cart.get(key)?.count ?? 1);
@@ -397,7 +442,7 @@ function openItem(key) {
 	box.returnValue = "";
 	box.onclose = () => {
 		if (box.returnValue !== "add") return;
-		cart.set(key, { name: item.name, count: amount.valueAsNumber });
+		cart.set(key, { name: item.name, icon: item.icon, count: amount.valueAsNumber });
 		renderStock();
 	};
 	box.showModal();
@@ -414,7 +459,7 @@ function renderLines() {
 		remove.type = "button";
 		remove.setAttribute("aria-label", "Take " + line.name + " off the order");
 		remove.onclick = () => { cart.delete(key); renderStock(); cart.size ? renderLines() : $("orderBox").close(); };
-		row.append(make("span", "", line.name), make("b", "", number.format(line.count)), remove);
+		row.append(icon(line), make("span", "", line.name), make("b", "", number.format(line.count)), remove);
 		return row;
 	}));
 }
@@ -510,7 +555,7 @@ async function refresh() {
 		renderTrains(state.trains);
 		if (tab === "stock" && state.stocks.length) {
 			const id = $("which").value, result = await call("/api/stock", { id });
-			if (id === $("which").value) { stock = result; renderStock(); }
+			if (id === $("which").value) { stock = result; renderStock(); loadIcons(); }
 		}
 		problem();
 	} catch (e) {

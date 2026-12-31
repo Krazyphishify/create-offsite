@@ -12,6 +12,7 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
@@ -26,7 +27,7 @@ import net.minecraft.world.item.Item;
 @Mod(Offsite.ID)
 public class Offsite {
 	public static final String ID = "offsite";
-	private static final int FOLLOW_INTERVAL = 10;
+	private static final int HALF_SECOND = 10;
 	public static final Logger LOGGER = LogUtils.getLogger();
 
 	public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(ID);
@@ -69,8 +70,14 @@ public class Offsite {
 
 	@SubscribeEvent
 	public void onTick(ServerTickEvent.Post event) {
-		if (service != null && event.getServer().getTickCount() % FOLLOW_INTERVAL == 0)
-			service.followLinks();
+		if (service != null && event.getServer().getTickCount() % HALF_SECOND == 0)
+			service.everyHalfSecond();
+	}
+
+	@SubscribeEvent
+	public void onJoin(PlayerEvent.PlayerLoggedInEvent event) {
+		if (service != null)
+			service.icons.joined(event.getEntity().getUUID());
 	}
 
 	/** Some mods open dimensions after startup. Create prepares its link network in the same event, so go after it. */

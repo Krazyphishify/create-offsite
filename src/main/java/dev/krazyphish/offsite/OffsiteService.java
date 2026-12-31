@@ -35,8 +35,11 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.storage.LevelResource;
+import net.neoforged.neoforge.network.PacketDistributor;
 
 /** The actual features. Main thread only, except {@link #pairing}. */
 public class OffsiteService {
@@ -68,15 +71,27 @@ public class OffsiteService {
 
 	public final MinecraftServer server;
 	public final Pairing<GameProfile> pairing = new Pairing<>(System::currentTimeMillis);
+	public final Icons<ItemStack> icons;
 	private final OffsiteData data;
 
 	public OffsiteService(MinecraftServer server) {
 		this.server = server;
 		this.data = OffsiteData.get(server);
+		this.icons = new Icons<>(server.getWorldPath(LevelResource.ROOT).resolve("offsite_icons"), System::currentTimeMillis);
 	}
 
 	public boolean mayUse(GameProfile player) {
 		return !OffsiteConfig.OPERATORS_ONLY.get() || server.getProfilePermissions(player) >= 2;
+	}
+
+	void everyHalfSecond() {
+		followLinks();
+		for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+			List<OffsiteNetwork.WantedIcon> batch = icons.nextBatch(player.getUUID()).stream()
+				.map(w -> new OffsiteNetwork.WantedIcon(w.id(), w.item())).toList();
+			if (!batch.isEmpty() && player.connection.hasChannel(OffsiteNetwork.IconRequest.TYPE))
+				PacketDistributor.sendToPlayer(player, new OffsiteNetwork.IconRequest(batch));
+		}
 	}
 
 	// Phones
@@ -390,6 +405,9 @@ public class OffsiteService {
 		for (BigItemStack stack : stacks) {
 			JsonObject item = new JsonObject();
 			item.addProperty("key", itemKey(stack.stack));
+			String icon = iconId(stack.stack);
+			if (icons.want(owner, icon, stack.stack.copyWithCount(1)))
+				item.addProperty("icon", icon);
 			item.addProperty("name", stack.stack.getHoverName().getString());
 			item.addProperty("count", stack.count);
 			item.addProperty("endless", stack.isInfinite());
@@ -424,6 +442,17 @@ public class OffsiteService {
 			trains.add(json);
 		}
 		return trains;
+	}
+
+	/** Same id for things that look the same, also after a restart. Wear only shows as a bar, which isn't in the picture. */
+	public String iconId(ItemStack stack) {
+		ItemStack plain = stack.copyWithCount(1);
+		if (plain.isDamageableItem())
+			plain.setDamageValue(0);
+		String id = BuiltInRegistries.ITEM.getKey(plain.getItem()).toString();
+		if (!plain.getComponentsPatch().isEmpty())
+			id += plain.save(server.registryAccess());
+		return Pairing.hash(id).substring(0, 32);
 	}
 
 	// Ordering
