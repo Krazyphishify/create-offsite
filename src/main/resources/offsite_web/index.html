@@ -123,6 +123,9 @@ nav button[aria-current=true] { background: var(--plate); color: var(--glow); }
 .between { display: flex; justify-content: space-between; align-items: center; }
 .between button { min-height: 44px; padding: 0 4px; background: none; border: 0; color: var(--dim); text-decoration: underline; }
 .extra { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--edge); }
+#push { margin-top: 28px; padding: 14px 16px; }
+#push .label { flex: 1; min-width: 0; font-weight: 600; }
+#push button { flex: none; min-height: 48px; padding: 0 16px; border: 1px solid var(--edge); border-radius: 8px; background: var(--ground); font-weight: 600; }
 #savedNote { margin: 12px 0 0; }
 .extra div { display: flex; gap: 8px; }
 .extra button { flex: none; min-height: 48px; padding: 0 18px; border: 1px solid var(--edge); border-radius: 8px; background: var(--ground); }
@@ -196,6 +199,10 @@ footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; t
 				<p id="stockNote" hidden></p>
 				<ul id="items"></ul>
 				<button id="cart" class="primary" type="button" hidden></button>
+				<div id="push" class="card">
+					<span class="label">Low-stock notifications<small id="pushNote"></small></span>
+					<button id="pushButton" type="button"></button>
+				</div>
 			</div>
 		</section>
 		<section data-page="trains">
@@ -720,6 +727,72 @@ function renderPlaces() {
 $("editPlaces").onclick = () => { removingPlaces = !removingPlaces; renderPlaces(); };
 $("address").oninput = () => { if (!removingPlaces) renderPlaces(); };
 
+// Notifications
+
+let push = null;
+const pushSupported = isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const isApple = /iP(hone|ad|od)/.test(navigator.userAgent);
+
+function renderPush() {
+	const note = $("pushNote"), button = $("pushButton");
+	const blocked = pushSupported && Notification.permission === "denied";
+	button.hidden = !pushSupported || blocked;
+	button.textContent = push.on ? "Turn off" : "Turn on";
+	note.textContent = !isSecureContext ? (push.address.startsWith("https://") ? "Open " + push.address + " to turn these on. They need a secure address." : "These need a secure (https) address.")
+		: !pushSupported ? (isApple ? "On an iPhone, first add this page to your Home Screen and open it from there." : "This browser doesn't support them.")
+		: blocked ? "Blocked for this site. Allow notifications in your browser's settings for it, then reload."
+		: push.on ? "On for this phone, even while this page is closed." : "Off. Get told when something drops below your minimum.";
+}
+
+function sameKey(subscription) {
+	const key = subscription.options.applicationServerKey;
+	return !!key && btoa(String.fromCharCode(...new Uint8Array(key))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") === push.key;
+}
+
+async function turnOnPush() {
+	if (await Notification.requestPermission() !== "granted") throw new Error("Your browser didn't allow notifications for this page.");
+	await navigator.serviceWorker.register("/sw.js");
+	const registration = await navigator.serviceWorker.ready;
+	let subscription = await registration.pushManager.getSubscription();
+	// Left over from another world behind the same address. Its messages would never arrive.
+	if (subscription && !sameKey(subscription)) { await subscription.unsubscribe(); subscription = null; }
+	if (!subscription) {
+		try {
+			subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: push.key });
+		} catch {
+			throw new Error(navigator.brave
+				? "Brave blocks these by default. In Brave's settings, under privacy, turn on \"Use Google services for push messaging\", restart Brave and try again."
+				: "Your browser couldn't reach its notification service. Check that notifications are allowed for the browser itself.");
+		}
+	}
+	const { endpoint, keys } = subscription.toJSON();
+	await call("/api/push/on", { endpoint, key: keys.p256dh, auth: keys.auth });
+}
+
+async function turnOffPush() {
+	await call("/api/push/off", {});
+	const registration = await navigator.serviceWorker.getRegistration();
+	const subscription = registration && await registration.pushManager.getSubscription();
+	if (subscription) await subscription.unsubscribe();
+}
+
+$("pushButton").onclick = async () => {
+	const button = $("pushButton"), turningOn = !push.on;
+	button.disabled = true;
+	try {
+		await (turningOn ? turnOnPush() : turnOffPush());
+		push.on = turningOn;
+		problem();
+		done(turningOn ? "Notifications are on. You should get a test one now." : "Notifications are off for this phone.");
+	} catch (e) { problem(e.message); }
+	button.disabled = false;
+	if (push) renderPush();
+	scrollTo(0, 0);
+};
+if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", event => {
+	if (event.data === "stock" && token) { showTab("stock"); refresh(); }
+});
+
 let editId = null, editKind = "";
 /** Kind is "switch" or "sensor". Stock lists have none, and can't be turned into anything. */
 function openEdit(id, name, kind) {
@@ -755,6 +828,7 @@ function showTab(name) {
 	document.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-current", b.dataset.tab === name));
 }
 document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { showTab(b.dataset.tab); refresh(); });
+if (location.hash === "#stock") tab = "stock";
 showTab(tab);
 
 async function refresh() {
@@ -768,6 +842,8 @@ async function refresh() {
 		if (before === edits) renderSwitches(state.switches);
 		renderSensors(state.sensors);
 		places = state.addresses;
+		push = state.push;
+		renderPush();
 		$("noSwitches").hidden = state.switches.length + state.sensors.length > 0;
 		renderStockPicker(state.stocks);
 		renderLow(state.low, state.stocks);
@@ -799,7 +875,9 @@ $("login").onsubmit = async event => {
 };
 $("unlink").onclick = async () => {
 	if (!confirm("Unlink this phone? You'll need a new code to use it again.")) return;
-	try { await call("/api/unlink", {}); remember(null); problem(); showLogin(); }
+	try {
+		if (pushSupported && push && push.on) await turnOffPush();
+		await call("/api/unlink", {}); remember(null); problem(); showLogin(); }
 	catch (e) { problem(e.message); }
 };
 $("search").oninput = renderStock;

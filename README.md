@@ -6,7 +6,7 @@ Control your [Create](https://modrinth.com/mod/create) factory from your real ph
 
 - **Switches:** turn anything on a Redstone Link on or off.
 - **Stock:** see and search everything in a Create stock network, with item pictures.
-- **Low-stock warnings:** set a minimum for an item, and the page flags it when you drop below.
+- **Low-stock warnings:** set a minimum for an item, and the page flags it when you drop below. Phones can get a notification too.
 - **Sensors:** read the signal on a Redstone Link, such as how full a tank is.
 - **Orders:** pick items on your phone and have them packaged and sent to an address.
 - **Saved orders:** keep an order and send it again with one tap.
@@ -50,7 +50,7 @@ Good to know:
 - If another transmitter on the same frequency is on, switching yours off won't cut the power.
 - Item pictures are drawn by your own game, so new items show a letter until you're online with your phone open to that list. They are kept in the world's `offsite_icons` folder, and drawn again after you rejoin in case you changed resource packs.
 - Any switch can be turned into a sensor, or back, from its ••• menu on the phone. It starts switched off.
-- To set a low-stock warning, tap the item in its stock list. Warnings show on the page while it is open; they are not push notifications.
+- To set a low-stock warning, tap the item in its stock list. Notifications are turned on per phone, at the bottom of the Stock tab.
 - Clipboard addresses follow Create's own rule: every unticked line that starts with `#`. If you change the clipboard, right-click it again to add the new ones.
 - Orders are all or nothing. If there isn't enough in stock, or the packagers are backed up, nothing is sent.
 - One order can hold 9 different items and up to 100 packages.
@@ -86,6 +86,16 @@ Put the page behind a reverse proxy with HTTPS, and point the proxy at port `255
 [`docs/offsite.subdomain.conf`](docs/offsite.subdomain.conf) is an example for SWAG.
 
 Anyone can open the page then, but it shows nothing without a linked phone.
+
+## Notifications
+
+Browsers only allow notifications on a secure (HTTPS) address, so set that up first. Then use **Turn on** at the bottom of the Stock tab. You get a test notification right away.
+
+- You hear about an item once, and again only after it was topped up and at least half an hour has passed.
+- While part of a storage isn't loaded, its count can't be trusted, so nothing is sent.
+- **Brave** blocks them by default: turn on "Use Google services for push messaging" in its privacy settings, and restart it.
+- **iPhone and iPad:** add the page to the Home Screen first, and open it from there.
+- They travel through the browser maker's own service (Google, Mozilla, Apple or Microsoft), encrypted so that only your phone can read them. The server needs outgoing internet access for this.
 
 ## Building
 

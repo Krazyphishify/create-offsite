@@ -1,5 +1,6 @@
 package dev.krazyphish.offsite;
 
+import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -101,20 +102,27 @@ public class OffsiteService {
 	public final MinecraftServer server;
 	public final Pairing<GameProfile> pairing = new Pairing<>(System::currentTimeMillis);
 	public final Icons<ItemStack> icons;
+	/** Replaceable for tests. */
+	public LowStockWatch lowStock;
 	private final OffsiteData data;
 
 	public OffsiteService(MinecraftServer server) {
 		this.server = server;
 		this.data = OffsiteData.get(server);
 		this.icons = new Icons<>(server.getWorldPath(LevelResource.ROOT).resolve("offsite_icons"), System::currentTimeMillis);
+		this.lowStock = new LowStockWatch(data, System::currentTimeMillis, owner -> !pushPhones(owner).isEmpty(), this::notifyLow);
 	}
 
 	public boolean mayUse(GameProfile player) {
 		return !OffsiteConfig.OPERATORS_ONLY.get() || server.getProfilePermissions(player) >= 2;
 	}
 
+	private static final int LOW_STOCK_INTERVAL = 100;
+
 	void everyHalfSecond() {
 		followLinks();
+		if (server.getTickCount() % LOW_STOCK_INTERVAL == 0)
+			lowStock.check();
 		for (ServerPlayer player : server.getPlayerList().getPlayers()) {
 			List<OffsiteNetwork.WantedIcon> batch = icons.nextBatch(player.getUUID()).stream()
 				.map(w -> new OffsiteNetwork.WantedIcon(w.id(), w.item())).toList();
@@ -142,6 +150,7 @@ public class OffsiteService {
 
 	public void unlinkPhone(String token) {
 		data.phones.remove(Pairing.hash(token));
+		data.pushTargets.remove(Pairing.hash(token));
 		data.setDirty();
 	}
 
@@ -152,8 +161,77 @@ public class OffsiteService {
 	public int unlinkAllPhones(UUID player) {
 		int before = data.phones.size();
 		data.phones.values().removeIf(p -> p.getId().equals(player));
+		data.pushTargets.keySet().retainAll(data.phones.keySet());
 		data.setDirty();
 		return before - data.phones.size();
+	}
+
+	// Notifications
+
+	/** What the phone needs to turn them on, and whether it did. */
+	JsonObject pushInfo(String token) {
+		JsonObject json = new JsonObject();
+		json.addProperty("key", data.pushIdentity().publicText());
+		json.addProperty("on", data.pushTargets.containsKey(Pairing.hash(token)));
+		json.addProperty("address", OffsiteConfig.PUBLIC_ADDRESS.get().strip());
+		return json;
+	}
+
+	/** False if the target isn't a browser's own push service, or its keys are no good. */
+	public boolean subscribe(String token, WebPush.Target target) {
+		if (!WebPush.isService(target.endpoint())
+			|| !push(Pairing.hash(token), target, "Notifications are on", "You'll hear from us when something runs low."))
+			return false;
+		data.pushTargets.put(Pairing.hash(token), target);
+		data.setDirty();
+		return true;
+	}
+
+	public void unsubscribe(String token) {
+		if (data.pushTargets.remove(Pairing.hash(token)) != null)
+			data.setDirty();
+	}
+
+	private List<String> pushPhones(UUID owner) {
+		return data.pushTargets.keySet().stream().filter(hash -> {
+			GameProfile player = data.phones.get(hash);
+			return player != null && player.getId().equals(owner) && mayUse(player);
+		}).toList();
+	}
+
+	private void notifyLow(UUID owner, List<LowStockWatch.Low> news) {
+		String title = news.size() == 1 ? news.get(0).item() + " is running low" : news.size() + " items are running low";
+		String body = news.size() == 1 ? news.get(0).count() + " left in " + news.get(0).list()
+			: news.stream().map(l -> l.item() + ": " + l.count()).collect(Collectors.joining(", "));
+		for (String phone : pushPhones(owner))
+			push(phone, data.pushTargets.get(phone), title, body);
+	}
+
+	/** Returns once the message is on its way. False if it can't even be written. */
+	private boolean push(String phone, WebPush.Target target, String title, String body) {
+		JsonObject json = new JsonObject();
+		json.addProperty("title", title);
+		json.addProperty("body", shorten(body, WebPush.MAX_TEXT / 4));
+		String contact = OffsiteConfig.PUBLIC_ADDRESS.get().strip();
+		if (!contact.startsWith("https://"))
+			contact = "https://github.com/Krazyphishify/create-offsite";
+		try {
+			WebPush.send(target, data.pushIdentity(), contact, json.toString()).whenComplete((status, error) -> {
+				if (error != null)
+					Offsite.LOGGER.warn("Could not reach a phone's push service: {}", error.toString());
+				else if (status == 404 || status == 410)
+					// The phone turned them off, or is gone.
+					server.execute(() -> {
+						if (data.pushTargets.remove(phone, target))
+							data.setDirty();
+					});
+				else if (status >= 300)
+					Offsite.LOGGER.warn("A phone's push service refused a notification with status {}", status);
+			});
+			return true;
+		} catch (GeneralSecurityException e) {
+			return false;
+		}
 	}
 
 	// Setting up
@@ -629,7 +707,9 @@ public class OffsiteService {
 			return AlertResult.TOO_MANY;
 		old.ifPresent(data.alerts::remove);
 		if (min > 0)
-			data.alerts.add(new Alert(id, item.get().copyWithCount(1), min));
+			// If it is low already, whoever is setting this can see that.
+			data.alerts.add(new Alert(id, item.get().copyWithCount(1), min,
+				LogisticsManager.getSummaryOfNetwork(found.get().network(), true).getCountOf(item.get()) < min));
 		data.setDirty();
 		return AlertResult.OK;
 	}
@@ -708,7 +788,7 @@ public class OffsiteService {
 	// Ordering
 
 	/** Names a stack, enchantments and all, for as long as the server runs. */
-	private static String itemKey(ItemStack stack) {
+	static String itemKey(ItemStack stack) {
 		return BuiltInRegistries.ITEM.getKey(stack.getItem()) + "#" + Integer.toHexString(ItemStack.hashItemAndComponents(stack));
 	}
 
@@ -807,7 +887,7 @@ public class OffsiteService {
 	}
 
 	/** Same rule as Create's own mayInteract, which needs the player to be online. */
-	private static boolean lockedFor(UUID player, LogisticsNetwork network) {
+	static boolean lockedFor(UUID player, LogisticsNetwork network) {
 		return network != null && network.locked && network.owner != null && !network.owner.equals(player);
 	}
 }

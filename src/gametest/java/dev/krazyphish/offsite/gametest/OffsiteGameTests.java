@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -34,9 +35,11 @@ import com.simibubi.create.content.trains.station.GlobalStation;
 import com.simibubi.create.foundation.blockEntity.behaviour.BlockEntityBehaviour;
 import com.simibubi.create.foundation.blockEntity.behaviour.filtering.FilteringBehaviour;
 
+import dev.krazyphish.offsite.LowStockWatch;
 import dev.krazyphish.offsite.Offsite;
 import dev.krazyphish.offsite.OffsiteConfig;
 import dev.krazyphish.offsite.OffsiteData;
+import dev.krazyphish.offsite.OffsiteData.Alert;
 import dev.krazyphish.offsite.OffsiteService;
 import dev.krazyphish.offsite.Pairing;
 import dev.krazyphish.offsite.PhoneSwitch;
@@ -743,6 +746,66 @@ public class OffsiteGameTests {
 		return state(owner).getAsJsonArray("trains").get(0).getAsJsonObject().get("schedule").getAsString();
 	}
 
+	@GameTest(template = "empty", timeoutTicks = 2000)
+	public static void lowStockIsAnnouncedOnce(GameTestHelper t) {
+		UUID owner = UUID.randomUUID();
+		warehouse(t);
+		OffsiteData data = OffsiteData.get(t.getLevel().getServer());
+		AtomicLong now = new AtomicLong(1_000_000_000L);
+		List<String> heard = new ArrayList<>();
+		LowStockWatch watch = new LowStockWatch(data, now::get, owner::equals,
+			(player, news) -> news.forEach(low -> heard.add(low.count() + " " + low.item() + " in " + low.list())));
+		BarrelBlockEntity[] barrel = new BarrelBlockEntity[1];
+		t.startSequence().thenIdle(30)
+			.thenExecute(() -> {
+				barrel[0] = t.getBlockEntity(STOCK_LINK.below(2));
+				add(t, owner, STOCK_LINK);
+				UUID id = firstId(owner, "stocks");
+				Offsite.service().setAlert(owner, id, key(owner, "Diamond"), 50);
+				Offsite.service().setAlert(owner, id, key(owner, "Cogwheel"), 9);
+				look(watch);
+				same(t, List.of(), heard, "one is fine, and one was low when the alert was set");
+				barrel[0].setItem(0, ItemStack.EMPTY);
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				watch.check();
+				same(t, List.of(), heard, "a single low reading may be a glitch");
+				look(watch);
+				same(t, List.of("6 Diamond in Stock"), heard, "low, said once");
+				t.assertTrue(load(data.save(new CompoundTag(), t.getLevel().registryAccess()), t).alerts.stream()
+					.filter(a -> a.item().is(Items.DIAMOND) && a.stock().equals(firstId(owner, "stocks"))).allMatch(Alert::told), "remembered over a restart");
+				barrel[0].setItem(0, new ItemStack(Items.DIAMOND, 64));
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				look(watch);
+				barrel[0].setItem(0, ItemStack.EMPTY);
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				now.addAndGet(LowStockWatch.COOLDOWN_MS - 1);
+				look(watch);
+				same(t, 1, heard.size(), "low again, but too soon");
+				now.addAndGet(1);
+				LogisticsNetwork network = network(t);
+				network.locked = true;
+				network.owner = UUID.randomUUID();
+				look(watch);
+				same(t, 1, heard.size(), "nothing leaks from a locked network");
+				network.locked = false;
+				look(watch);
+				same(t, 2, heard.size(), "after half an hour it may speak up again");
+				Offsite.service().remove(owner, firstId(owner, "stocks"));
+			})
+			.thenSucceed();
+	}
+
+	private static void look(LowStockWatch watch) {
+		watch.check();
+		watch.check();
+	}
+
 	private static String key(UUID owner, String name) {
 		for (var item : Offsite.service().stock(owner, firstId(owner, "stocks")).getAsJsonArray("items"))
 			if (item.getAsJsonObject().get("name").getAsString().equals(name))
@@ -992,6 +1055,12 @@ public class OffsiteGameTests {
 		status(400, http("/api/saved/add", token, "{\"id\":\"" + id + "\",\"name\":\"x\",\"address\":\"Home\"}"), "saved without items");
 		status(404, http("/api/train", token, "{\"id\":\"" + id + "\",\"paused\":true}"), "no such train");
 		status(400, http("/api/train", token, "{\"id\":\"" + id + "\"}"), "pause or not?");
+		status(200, http("/sw.js", null, null), "service worker");
+		status(400, http("/api/push/on", token, "{\"endpoint\":\"https://192.168.1.1/x\",\"key\":\"a\",\"auth\":\"b\"}"), "push to the home network");
+		status(400, http("/api/push/on", token, "{\"endpoint\":\"https://fcm.googleapis.com/x\",\"key\":\"a\",\"auth\":\"b\"}"), "push with bad keys");
+		status(200, http("/api/push/off", token, "{}"), "push off");
+		if (!http("/api/state", token, null).body().contains("\"on\":false,\"address\""))
+			throw new IllegalStateException("push should be off");
 		status(400, http("/api/rename", token, "{\"id\":\"" + id + "\",\"name\":\"\"}"), "blank name");
 		status(200, http("/api/rename", token, "{\"id\":\"" + id + "\",\"name\":\"Gate\"}"), "rename");
 		status(404, http("/api/remove", token, "{\"id\":\"" + UUID.randomUUID() + "\"}"), "remove unknown");

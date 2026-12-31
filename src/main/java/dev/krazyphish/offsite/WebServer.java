@@ -41,6 +41,7 @@ public class WebServer {
 
 	private static final Map<String, Asset> ASSETS = Map.of(
 		"/", new Asset("index.html", "text/html; charset=utf-8"),
+		"/sw.js", new Asset("sw.js", "text/javascript; charset=utf-8"),
 		"/manifest.webmanifest", new Asset("manifest.webmanifest", "application/manifest+json"),
 		"/icon.png", new Asset("icon.png", "image/png"));
 
@@ -134,7 +135,11 @@ public class WebServer {
 
 		switch (path) {
 			case "/api/state" -> {
-				return onServer(() -> service.state(player));
+				return onServer(() -> {
+					JsonObject state = service.state(player);
+					state.add("push", service.pushInfo(token));
+					return state;
+				});
 			}
 			case "/api/stock" -> {
 				UUID id = uuid(body(exchange), "id");
@@ -218,6 +223,21 @@ public class WebServer {
 				boolean paused = bool(body, "paused");
 				if (!onServer(() -> service.setTrainPaused(player.getId(), id, paused)))
 					throw new HttpError(404, "That train has no schedule to pause");
+				return new JsonObject();
+			}
+			case "/api/push/on" -> {
+				JsonObject body = body(exchange);
+				WebPush.Target target = new WebPush.Target(string(body, "endpoint"), string(body, "key"), string(body, "auth"));
+				if (!onServer(() -> service.subscribe(token, target)))
+					throw new HttpError(400, "This browser's notification service isn't supported");
+				return new JsonObject();
+			}
+			case "/api/push/off" -> {
+				body(exchange);
+				onServer(() -> {
+					service.unsubscribe(token);
+					return true;
+				});
 				return new JsonObject();
 			}
 			case "/api/rename" -> {
@@ -372,7 +392,7 @@ public class WebServer {
 		headers.set("X-Content-Type-Options", "nosniff");
 		headers.set("Referrer-Policy", "no-referrer");
 		headers.set("Content-Security-Policy",
-			"default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'");
+			"default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; worker-src 'self'; frame-ancestors 'none'");
 		exchange.sendResponseHeaders(status, bytes.length);
 		exchange.getResponseBody().write(bytes);
 	}

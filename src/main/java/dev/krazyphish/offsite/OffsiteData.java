@@ -27,8 +27,8 @@ public class OffsiteData extends SavedData {
 	/** A stock network, by Create's network id. */
 	public record StockView(UUID id, UUID owner, String name, UUID network) {}
 
-	/** Flags an item on that stock list once there are fewer than this many. */
-	public record Alert(UUID stock, ItemStack item, int min) {}
+	/** Flags an item on that stock list once there are fewer than this many. Told is whether the owner has heard about it. */
+	public record Alert(UUID stock, ItemStack item, int min, boolean told) {}
 
 	public record OrderItem(ItemStack item, int count) {}
 
@@ -43,12 +43,23 @@ public class OffsiteData extends SavedData {
 	public final List<StockView> stocks = new ArrayList<>();
 	/** Token hash to the player whose phone it is. */
 	public final Map<String, GameProfile> phones = new HashMap<>();
+	/** Token hash to where that phone gets its notifications. */
+	public final Map<String, WebPush.Target> pushTargets = new HashMap<>();
+	private WebPush.Identity pushIdentity;
 	/** Switches we could not read, kept as they were in case the missing mod comes back. */
 	private final ListTag unreadable = new ListTag();
 
 	public static OffsiteData get(MinecraftServer server) {
 		return server.overworld().getDataStorage()
 			.computeIfAbsent(new SavedData.Factory<>(OffsiteData::new, OffsiteData::load), Offsite.ID);
+	}
+
+	public WebPush.Identity pushIdentity() {
+		if (pushIdentity == null) {
+			pushIdentity = WebPush.newIdentity();
+			setDirty();
+		}
+		return pushIdentity;
 	}
 
 	static OffsiteData load(CompoundTag tag, HolderLookup.Provider registries) {
@@ -72,7 +83,7 @@ public class OffsiteData extends SavedData {
 			ItemStack item = ItemStack.parseOptional(registries, a.getCompound("Item"));
 			// The item's mod is gone, so there is nothing left to run out of.
 			if (!item.isEmpty())
-				data.alerts.add(new Alert(a.getUUID("Stock"), item, a.getInt("Min")));
+				data.alerts.add(new Alert(a.getUUID("Stock"), item, a.getInt("Min"), a.getBoolean("Told")));
 		}
 		for (Tag t : tag.getList("SavedOrders", Tag.TAG_COMPOUND)) {
 			CompoundTag o = (CompoundTag) t;
@@ -95,7 +106,14 @@ public class OffsiteData extends SavedData {
 		for (Tag t : tag.getList("Phones", Tag.TAG_COMPOUND)) {
 			CompoundTag p = (CompoundTag) t;
 			data.phones.put(p.getString("Hash"), new GameProfile(p.getUUID("Player"), p.getString("Name")));
+			if (p.contains("Push")) {
+				CompoundTag push = p.getCompound("Push");
+				data.pushTargets.put(p.getString("Hash"),
+					new WebPush.Target(push.getString("Endpoint"), push.getString("Key"), push.getString("Auth")));
+			}
 		}
+		if (tag.contains("PushPrivate"))
+			data.pushIdentity = new WebPush.Identity(tag.getByteArray("PushPrivate"), tag.getByteArray("PushPublic"));
 		return data;
 	}
 
@@ -122,6 +140,7 @@ public class OffsiteData extends SavedData {
 			t.putUUID("Stock", a.stock());
 			t.put("Item", a.item().save(registries));
 			t.putInt("Min", a.min());
+			t.putBoolean("Told", a.told());
 			alertList.add(t);
 		}
 		tag.put("Alerts", alertList);
@@ -162,9 +181,21 @@ public class OffsiteData extends SavedData {
 			t.putString("Hash", hash);
 			t.putUUID("Player", profile.getId());
 			t.putString("Name", profile.getName());
+			WebPush.Target target = pushTargets.get(hash);
+			if (target != null) {
+				CompoundTag push = new CompoundTag();
+				push.putString("Endpoint", target.endpoint());
+				push.putString("Key", target.key());
+				push.putString("Auth", target.auth());
+				t.put("Push", push);
+			}
 			phoneList.add(t);
 		});
 		tag.put("Phones", phoneList);
+		if (pushIdentity != null) {
+			tag.putByteArray("PushPrivate", pushIdentity.privateKey());
+			tag.putByteArray("PushPublic", pushIdentity.publicKey());
+		}
 		return tag;
 	}
 
