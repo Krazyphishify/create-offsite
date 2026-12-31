@@ -240,6 +240,26 @@ public class WebServer {
 				});
 				return new JsonObject();
 			}
+			case "/api/share" -> {
+				JsonObject body = body(exchange);
+				UUID friend = uuid(body, "player");
+				if (!bool(body, "on"))
+					onServer(() -> {
+						service.unshare(player.getId(), friend);
+						return true;
+					});
+				else if (!onServer(() -> service.share(player, friend)))
+					throw new HttpError(404, "Can't share with that player");
+				return new JsonObject();
+			}
+			case "/api/share/leave" -> {
+				UUID owner = uuid(body(exchange), "player");
+				onServer(() -> {
+					service.unshare(owner, player.getId());
+					return true;
+				});
+				return new JsonObject();
+			}
 			case "/api/rename" -> {
 				JsonObject body = body(exchange);
 				UUID id = uuid(body, "id");

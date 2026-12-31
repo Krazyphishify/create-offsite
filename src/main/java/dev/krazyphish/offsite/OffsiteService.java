@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -37,12 +38,15 @@ import com.simibubi.create.foundation.blockEntity.behaviour.BlockEntityBehaviour
 import dev.krazyphish.offsite.OffsiteData.Alert;
 import dev.krazyphish.offsite.OffsiteData.OrderItem;
 import dev.krazyphish.offsite.OffsiteData.SavedOrder;
+import dev.krazyphish.offsite.OffsiteData.Share;
 import dev.krazyphish.offsite.OffsiteData.StockView;
 import net.createmod.catnip.data.Couple;
+import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -83,6 +87,7 @@ public class OffsiteService {
 	public static final int MAX_ALERT_AMOUNT = 1_000_000;
 
 	public static final int MAX_ADDRESSES = 200;
+	public static final int MAX_SHARES = 50;
 	/** Per stock list. */
 	public static final int MAX_SAVED_ORDERS = 50;
 
@@ -111,6 +116,7 @@ public class OffsiteService {
 		this.data = OffsiteData.get(server);
 		this.icons = new Icons<>(server.getWorldPath(LevelResource.ROOT).resolve("offsite_icons"), System::currentTimeMillis);
 		this.lowStock = new LowStockWatch(data, System::currentTimeMillis, owner -> !pushPhones(owner).isEmpty(), this::notifyLow);
+		data.switches.stream().map(PhoneSwitch::link).filter(Objects::nonNull).distinct().toList().forEach(this::agree);
 	}
 
 	public boolean mayUse(GameProfile player) {
@@ -192,10 +198,11 @@ public class OffsiteService {
 			data.setDirty();
 	}
 
-	private List<String> pushPhones(UUID owner) {
+	/** The owner's phones, and those of everyone the owner shares with. */
+	public List<String> pushPhones(UUID owner) {
 		return data.pushTargets.keySet().stream().filter(hash -> {
 			GameProfile player = data.phones.get(hash);
-			return player != null && player.getId().equals(owner) && mayUse(player);
+			return player != null && mayUse(player) && circle(player.getId()).anyMatch(owner::equals);
 		}).toList();
 	}
 
@@ -277,13 +284,18 @@ public class OffsiteService {
 			boolean retuned = !old.getNetworkKey().equals(key);
 			old.setLink(mark);
 			move(old, where, key);
+			// It's still the same link for anyone else who has it.
+			onLink(mark).forEach(s -> move(s, where, key));
+			agree(mark);
 			return new Added(retuned ? AddResult.RETUNED : AddResult.ALREADY_ADDED, old.name());
 		}
 
 		String name = freeName(owner, Stream.of(first, second).filter(s -> !s.isEmpty())
 			.map(s -> s.getHoverName().getString()).collect(Collectors.joining(" + ")));
+		onLink(mark).forEach(s -> move(s, where, key));
 		PhoneSwitch added = new PhoneSwitch(UUID.randomUUID(), owner, name, where, mark, key, false, !link.isListening());
 		data.switches.add(added);
+		agree(mark);
 		data.setDirty();
 		Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, added);
 		return new Added(added.isSensor() ? AddResult.SENSOR : AddResult.SWITCH, name);
@@ -434,6 +446,80 @@ public class OffsiteService {
 		return !address.isEmpty() && address.length() <= MAX_ADDRESS_LENGTH && address.chars().noneMatch(Character::isISOControl);
 	}
 
+	// Sharing
+
+	/** Whose things this player may use: their own first, then those of everyone who shares with them. */
+	private Stream<UUID> circle(UUID player) {
+		return Stream.concat(Stream.of(player),
+			data.shares.stream().filter(s -> s.friend().getId().equals(player)).map(s -> s.owner().getId()));
+	}
+
+	private Optional<StockView> usableStock(UUID player, UUID id) {
+		return circle(player).flatMap(o -> findStock(o, id).stream()).findFirst();
+	}
+
+	/** Marks something on this player's phone as a friend's. Those can be used, but not changed. */
+	private void addFrom(JsonObject json, UUID viewer, UUID owner) {
+		data.shares.stream().filter(s -> s.friend().getId().equals(viewer) && s.owner().getId().equals(owner)).findFirst()
+			.ifPresent(s -> json.addProperty("from", s.owner().getName()));
+	}
+
+	private Stream<GameProfile> knownPlayers() {
+		return Stream.concat(server.getPlayerList().getPlayers().stream().map(ServerPlayer::getGameProfile),
+			data.phones.values().stream());
+	}
+
+	private JsonObject sharing(GameProfile player) {
+		JsonArray with = new JsonArray();
+		JsonArray from = new JsonArray();
+		Set<UUID> taken = new HashSet<>(Set.of(player.getId()));
+		for (Share s : data.shares) {
+			if (s.owner().getId().equals(player.getId())) {
+				with.add(person(s.friend()));
+				taken.add(s.friend().getId());
+			}
+			if (s.friend().getId().equals(player.getId()))
+				from.add(person(s.owner()));
+		}
+		JsonArray others = new JsonArray();
+		knownPlayers().filter(p -> taken.add(p.getId())).forEach(p -> others.add(person(p)));
+		JsonObject json = new JsonObject();
+		json.add("with", with);
+		json.add("from", from);
+		json.add("others", others);
+		return json;
+	}
+
+	private static JsonObject person(GameProfile player) {
+		JsonObject json = new JsonObject();
+		json.addProperty("id", player.getId().toString());
+		json.addProperty("name", player.getName());
+		return json;
+	}
+
+	/** False if we don't know that player, or there are too many already. */
+	public boolean share(GameProfile owner, UUID friend) {
+		if (owner.getId().equals(friend))
+			return false;
+		if (data.shares.stream().anyMatch(s -> s.owner().getId().equals(owner.getId()) && s.friend().getId().equals(friend)))
+			return true;
+		Optional<GameProfile> found = knownPlayers().filter(p -> p.getId().equals(friend)).findFirst();
+		if (found.isEmpty() || data.shares.stream().filter(s -> s.owner().getId().equals(owner.getId())).count() >= MAX_SHARES)
+			return false;
+		data.shares.add(new Share(owner, found.get()));
+		data.setDirty();
+		ServerPlayer online = server.getPlayerList().getPlayer(friend);
+		if (online != null)
+			online.sendSystemMessage(Component.translatable("offsite.shared", owner.getName()).withStyle(ChatFormatting.GOLD));
+		return true;
+	}
+
+	/** Either of the two can end it. */
+	public void unshare(UUID owner, UUID friend) {
+		if (data.shares.removeIf(s -> s.owner().getId().equals(owner) && s.friend().getId().equals(friend)))
+			data.setDirty();
+	}
+
 	// Switches
 
 	private static final String MARK = "OffsiteLink";
@@ -464,6 +550,7 @@ public class OffsiteService {
 				// Saved by an older version. Take on the link if it is still there.
 				if (here != null && here.getNetworkKey().equals(s.getNetworkKey())) {
 					s.setLink(mark(here));
+					agree(s.link());
 					data.setDirty();
 				}
 				continue;
@@ -511,12 +598,14 @@ public class OffsiteService {
 
 	/** False if this player has no such switch. */
 	public boolean setSwitch(UUID owner, UUID id, boolean on) {
-		Optional<PhoneSwitch> found = findSwitch(owner, id);
+		Optional<PhoneSwitch> found = circle(owner).flatMap(o -> findSwitch(o, id).stream()).findFirst();
 		if (found.isEmpty() || found.get().isSensor())
 			return false;
 		followLinks();
 		PhoneSwitch target = found.get();
 		target.setOn(on);
+		if (target.link() != null)
+			onLink(target.link()).filter(s -> !s.isSensor()).forEach(s -> s.setOn(on));
 		data.setDirty();
 		ServerLevel level = server.getLevel(target.pos().dimension());
 		if (level != null)
@@ -533,11 +622,30 @@ public class OffsiteService {
 		if (target.isSensor() == sensor)
 			return true;
 		target.setSensor(sensor);
+		if (target.link() != null)
+			agree(target.link());
 		data.setDirty();
 		ServerLevel level = server.getLevel(target.pos().dimension());
 		if (level != null)
 			Create.REDSTONE_LINK_NETWORK_HANDLER.updateNetworkOf(level, target);
 		return true;
+	}
+
+	private Stream<PhoneSwitch> onLink(UUID mark) {
+		return data.switches.stream().filter(s -> mark.equals(s.link()));
+	}
+
+	/**
+	 * Everyone who added the same link shares one switch. Otherwise yours could say "off" while a friend's keeps the
+	 * power on. If they differ, on wins, because that is what the machine has been getting.
+	 */
+	private void agree(UUID mark) {
+		List<PhoneSwitch> same = onLink(mark).filter(s -> !s.isSensor()).toList();
+		if (same.stream().anyMatch(PhoneSwitch::isOn))
+			same.stream().filter(s -> !s.isOn()).forEach(s -> {
+				s.setOn(true);
+				data.setDirty();
+			});
 	}
 
 	/** What the link itself is sending or receiving, whatever else is on its frequency. */
@@ -555,11 +663,17 @@ public class OffsiteService {
 	public JsonObject state(GameProfile player) {
 		JsonArray switches = new JsonArray();
 		JsonArray sensors = new JsonArray();
-		switches(player.getId()).forEach(s -> {
+		Set<UUID> ownLinks = switches(player.getId()).map(PhoneSwitch::link).filter(Objects::nonNull).collect(Collectors.toSet());
+		circle(player.getId()).flatMap(this::switches).forEach(s -> {
+			boolean own = s.owner.equals(player.getId());
+			// A friend's switch for a link you added yourself would only show the same thing twice.
+			if (!own && ownLinks.contains(s.link()))
+				return;
 			ServerLevel level = server.getLevel(s.pos().dimension());
 			JsonObject json = new JsonObject();
 			json.addProperty("id", s.id.toString());
 			json.addProperty("name", s.name());
+			addFrom(json, player.getId(), s.owner);
 			json.addProperty("loaded", level != null && level.isLoaded(s.pos().pos()));
 			if (s.isSensor()) {
 				LinkBehaviour link = linkAt(s.pos());
@@ -572,8 +686,9 @@ public class OffsiteService {
 			switches.add(json);
 		});
 		JsonArray stocks = new JsonArray();
-		stocks(player.getId()).forEach(s -> {
+		circle(player.getId()).flatMap(this::stocks).forEach(s -> {
 			JsonObject json = new JsonObject();
+			addFrom(json, player.getId(), s.owner());
 			json.addProperty("id", s.id().toString());
 			json.addProperty("name", s.name());
 			stocks.add(json);
@@ -582,10 +697,13 @@ public class OffsiteService {
 		json.addProperty("player", player.getName());
 		json.add("switches", switches);
 		json.add("sensors", sensors);
-		json.add("low", low(player.getId()));
+		JsonArray low = new JsonArray();
+		circle(player.getId()).forEach(owner -> addLow(low, owner));
+		json.add("low", low);
 		JsonArray saved = new JsonArray();
 		for (SavedOrder order : data.savedOrders) {
-			if (findStock(player.getId(), order.stock()).isEmpty())
+			Optional<StockView> stock = usableStock(player.getId(), order.stock());
+			if (stock.isEmpty())
 				continue;
 			JsonArray items = new JsonArray();
 			for (OrderItem item : order.items()) {
@@ -598,6 +716,7 @@ public class OffsiteService {
 			o.addProperty("id", order.id().toString());
 			o.addProperty("stock", order.stock().toString());
 			o.addProperty("name", order.name());
+			addFrom(o, player.getId(), stock.get().owner());
 			o.addProperty("address", order.address());
 			o.add("items", items);
 			saved.add(o);
@@ -606,14 +725,21 @@ public class OffsiteService {
 		JsonArray addresses = new JsonArray();
 		data.addresses.getOrDefault(player.getId(), List.of()).forEach(addresses::add);
 		json.add("addresses", addresses);
+		JsonArray sharedAddresses = new JsonArray();
+		circle(player.getId()).skip(1).flatMap(o -> data.addresses.getOrDefault(o, List.of()).stream()).distinct()
+			.filter(a -> !data.addresses.getOrDefault(player.getId(), List.of()).contains(a)).forEach(sharedAddresses::add);
+		json.add("sharedAddresses", sharedAddresses);
+		json.add("sharing", sharing(player));
 		json.add("stocks", stocks);
-		json.add("trains", trains(player.getId()));
+		JsonArray trains = new JsonArray();
+		circle(player.getId()).forEach(owner -> addTrains(trains, owner, player.getId()));
+		json.add("trains", trains);
 		return json;
 	}
 
 	/** Null if this player has no such stock list. */
-	public JsonObject stock(UUID owner, UUID id) {
-		Optional<StockView> found = findStock(owner, id);
+	public JsonObject stock(UUID viewer, UUID id) {
+		Optional<StockView> found = usableStock(viewer, id);
 		if (found.isEmpty())
 			return null;
 		UUID networkId = found.get().network();
@@ -626,7 +752,7 @@ public class OffsiteService {
 			json.addProperty("status", "missing");
 			return json;
 		}
-		if (lockedFor(owner, network)) {
+		if (lockedFor(found.get().owner(), network)) {
 			json.addProperty("status", "locked");
 			return json;
 		}
@@ -646,7 +772,7 @@ public class OffsiteService {
 			JsonObject item = new JsonObject();
 			item.addProperty("key", itemKey(stack.stack));
 			String icon = iconId(stack.stack);
-			if (icons.want(owner, icon, stack.stack.copyWithCount(1)))
+			if (icons.want(viewer, icon, stack.stack.copyWithCount(1)))
 				item.addProperty("icon", icon);
 			item.addProperty("name", stack.stack.getHoverName().getString());
 			item.addProperty("count", stack.count);
@@ -660,8 +786,7 @@ public class OffsiteService {
 		return json;
 	}
 
-	private JsonArray low(UUID owner) {
-		JsonArray low = new JsonArray();
+	private void addLow(JsonArray low, UUID owner) {
 		stocks(owner).forEach(s -> {
 			List<Alert> alerts = data.alerts.stream().filter(a -> a.stock().equals(s.id())).toList();
 			LogisticsNetwork network = Create.LOGISTICS.logisticsNetworks.get(s.network());
@@ -686,7 +811,6 @@ public class OffsiteService {
 				low.add(json);
 			}
 		});
-		return low;
 	}
 
 	/** A minimum of 0 takes the alert away. */
@@ -714,14 +838,14 @@ public class OffsiteService {
 		return AlertResult.OK;
 	}
 
-	private JsonArray trains(UUID owner) {
-		JsonArray trains = new JsonArray();
+	private void addTrains(JsonArray trains, UUID owner, UUID viewer) {
 		for (Train train : Create.RAILWAYS.trains.values()) {
 			if (!owner.equals(train.owner))
 				continue;
 			JsonObject json = new JsonObject();
 			json.addProperty("id", train.id.toString());
 			json.addProperty("name", train.name.getString());
+			addFrom(json, viewer, owner);
 			json.addProperty("speed", Math.abs(train.speed) * 20);
 			json.addProperty("derailed", train.derailed);
 			GlobalStation at = train.getCurrentStation();
@@ -738,7 +862,6 @@ public class OffsiteService {
 				: pausing.contains(train.id) ? "pausing" : "running");
 			trains.add(json);
 		}
-		return trains;
 	}
 
 	/** Same id for things that look the same, also after a restart. Wear only shows as a bar, which isn't in the picture. */
@@ -761,7 +884,7 @@ public class OffsiteService {
 	 */
 	public boolean setTrainPaused(UUID owner, UUID id, boolean paused) {
 		Train train = Create.RAILWAYS.trains.get(id);
-		if (train == null || !owner.equals(train.owner) || train.runtime.getSchedule() == null || train.runtime.completed)
+		if (train == null || circle(owner).noneMatch(o -> o.equals(train.owner)) || train.runtime.getSchedule() == null || train.runtime.completed)
 			return false;
 		pausing.remove(id);
 		if (paused)
@@ -802,10 +925,10 @@ public class OffsiteService {
 		String address = rawAddress.strip();
 		if (!isAddress(address) || !areValid(lines))
 			return OrderResult.BAD_ORDER;
-		Optional<StockView> found = findStock(owner, id);
+		Optional<StockView> found = usableStock(owner, id);
 		if (found.isEmpty())
 			return OrderResult.GONE;
-		if (lockedFor(owner, Create.LOGISTICS.logisticsNetworks.get(found.get().network())))
+		if (lockedFor(found.get().owner(), Create.LOGISTICS.logisticsNetworks.get(found.get().network())))
 			return OrderResult.LOCKED;
 		List<OrderItem> items = identify(found.get().network(), lines);
 		return items == null ? OrderResult.NOT_ENOUGH : send(found.get().network(), items, address);
@@ -877,11 +1000,12 @@ public class OffsiteService {
 	}
 
 	public OrderResult sendSaved(UUID owner, UUID id) {
-		Optional<SavedOrder> order = findSaved(owner, id);
+		Optional<SavedOrder> order = circle(owner).flatMap(o -> findSaved(o, id).stream()).findFirst();
 		if (order.isEmpty())
 			return OrderResult.GONE;
-		UUID network = findStock(owner, order.get().stock()).orElseThrow().network();
-		if (lockedFor(owner, Create.LOGISTICS.logisticsNetworks.get(network)))
+		StockView stock = usableStock(owner, order.get().stock()).orElseThrow();
+		UUID network = stock.network();
+		if (lockedFor(stock.owner(), Create.LOGISTICS.logisticsNetworks.get(network)))
 			return OrderResult.LOCKED;
 		return send(network, order.get().items(), order.get().address());
 	}

@@ -117,6 +117,12 @@ nav button[aria-current=true] { background: var(--plate); color: var(--glow); }
 	width: 100%; display: flex; justify-content: space-between; gap: 12px; text-align: left; padding: 12px 14px; min-height: 48px;
 	margin-bottom: 8px; background: #46271f; border: 0; border-radius: 8px; color: #ffd9cf; overflow-wrap: anywhere;
 }
+#shareOthers { display: flex; flex-wrap: wrap; gap: 8px; }
+#shareOthers button { min-height: 44px; padding: 0 14px; border: 1px solid var(--edge); border-radius: 22px; background: var(--ground); }
+.person { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--edge); margin-bottom: 6px; }
+.person span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.person button { min-height: 48px; padding: 0 8px; background: none; border: 0; color: var(--bad); }
+#shareAdd, #shareFrom { margin-top: 20px; }
 #places { display: flex; flex-wrap: wrap; gap: 8px; max-height: 30vh; overflow-y: auto; margin-bottom: 10px; }
 #places button { min-height: 44px; padding: 0 14px; border: 1px solid var(--edge); border-radius: 22px; background: var(--ground); overflow-wrap: anywhere; }
 #places button[aria-pressed=true] { border-color: var(--brass); color: var(--glow); }
@@ -156,7 +162,8 @@ dialog input { width: 100%; min-height: 48px; padding: 0 12px; background: var(-
 #done { background: #27402f; color: #cdf0d5; padding: 12px 14px; border-radius: 8px; margin-bottom: 16px; }
 #stockNote { font-size: .95rem; margin: 10px 0; }
 
-footer { margin-top: 40px; display: flex; justify-content: space-between; align-items: center; color: var(--dim); font-size: .95rem; }
+footer { margin-top: 40px; display: flex; flex-wrap: wrap; gap: 4px 16px; justify-content: space-between; align-items: center; color: var(--dim); font-size: .95rem; }
+footer span { flex: 1 1 100%; }
 footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; text-decoration: underline; color: var(--dim); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
@@ -209,7 +216,7 @@ footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; t
 			<div id="trains"></div>
 			<p id="noTrains" hidden>No trains yet. Trains you assemble show up here.</p>
 		</section>
-		<footer><span id="who"></span><button id="unlink" type="button">Unlink phone</button></footer>
+		<footer><span id="who"></span><button id="share" type="button">Sharing</button><button id="unlink" type="button">Unlink phone</button></footer>
 	</div>
 
 	<dialog id="itemBox"><form method="dialog">
@@ -250,6 +257,17 @@ footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; t
 			<p id="savedNote" role="status" hidden></p>
 		</div>
 		<button class="plain" type="button" data-close>Keep browsing</button>
+	</form></dialog>
+
+	<dialog id="shareBox"><form>
+		<h2>Sharing</h2>
+		<p>Friends you share with see everything on your phone, including what you add later. They can flip switches, order and pause trains, but not change or remove anything.</p>
+		<div id="shareWith"></div>
+		<div id="shareAdd"><label>Share with</label><div id="shareOthers"></div></div>
+		<p id="shareNobody" hidden>Nobody else to share with yet. Players show up here while they're online, or once they've linked a phone.</p>
+		<div id="shareFrom"></div>
+		<p class="wrong" role="alert" hidden></p>
+		<button class="plain" type="button" data-close>Done</button>
 	</form></dialog>
 
 	<dialog id="editBox"><form>
@@ -325,9 +343,14 @@ function sync(box, list, idOf, create, paint) {
 	old.forEach(el => el.remove());
 }
 
+/** Friends' things can be used but not changed, so they say whose they are and have no menu. */
+function fromText(thing) {
+	return thing.from ? "From " + thing.from + ". " : "";
+}
+
 function paintSwitch(el, on, loaded) {
 	el.setAttribute("aria-checked", on);
-	el.querySelector(".state").textContent = (on ? "On" : "Off") + (loaded ? "" : ", area not loaded. Applies when it loads.");
+	el.querySelector(".state").textContent = (el.dataset.from || "") + (on ? "On" : "Off") + (loaded ? "" : ", area not loaded. Applies when it loads.");
 	el.dataset.loaded = loaded ? "1" : "";
 }
 
@@ -347,6 +370,8 @@ function renderSwitches(list) {
 	}, (card, s) => {
 		card.querySelector(".name").textContent = s.name;
 		card.querySelector(".edit").setAttribute("aria-label", "Change " + s.name);
+		card.querySelector(".edit").hidden = !!s.from;
+		card.firstChild.dataset.from = fromText(s);
 		paintSwitch(card.firstChild, s.on, s.loaded);
 	});
 }
@@ -369,7 +394,8 @@ function renderSensors(list) {
 		return card;
 	}, (card, s) => {
 		card.querySelector(".name").textContent = s.name;
-		card.querySelector("small").textContent = sensorText(s);
+		card.querySelector("small").textContent = fromText(s) + sensorText(s);
+		card.querySelector(".edit").hidden = !!s.from;
 		card.querySelector("meter").value = s.strength || 0;
 		card.querySelector(".edit").setAttribute("aria-label", "Change " + s.name);
 		card.classList.toggle("live", s.strength > 0);
@@ -402,6 +428,7 @@ function renderSaved(list) {
 		card.querySelector("small").textContent = o.items.map(i => number.format(i.count) + " " + i.name).join(", ") + " to " + o.address;
 		card.querySelector(".send").setAttribute("aria-label", "Send " + o.name);
 		card.querySelector(".edit").setAttribute("aria-label", "Change " + o.name);
+		card.querySelector(".edit").hidden = !!o.from;
 	});
 }
 
@@ -448,7 +475,7 @@ function renderTrains(list) {
 		card.classList.toggle("bad", t.derailed);
 		const button = card.lastChild, running = t.schedule === "running";
 		card.querySelector(".name").textContent = t.name;
-		card.querySelector("small").textContent = trainText(t);
+		card.querySelector("small").textContent = fromText(t) + trainText(t);
 		button.hidden = t.schedule === "none" || t.schedule === "done";
 		button.dataset.pause = running ? "1" : "";
 		button.textContent = running ? "Pause" : t.schedule === "pausing" ? "Keep going" : "Resume";
@@ -475,16 +502,24 @@ async function flip(el, id) {
 	}
 }
 
+let stockLists = [];
+function openList() {
+	return stockLists.find(s => s.id === $("which").value);
+}
+
 function renderStockPicker(list) {
 	$("noStocks").hidden = list.length > 0;
 	$("stock").hidden = !list.length;
 	const which = $("which"), chosen = which.value;
 	const same = which.options.length === list.length && list.every((s, i) => which.options[i].value === s.id);
-	if (same) list.forEach((s, i) => which.options[i].text = s.name);
+	const title = s => s.name + (s.from ? " (" + s.from + ")" : "");
+	if (same) list.forEach((s, i) => which.options[i].text = title(s));
 	else {
-		which.replaceChildren(...list.map(s => new Option(s.name, s.id)));
+		which.replaceChildren(...list.map(s => new Option(title(s), s.id)));
 		if (list.some(s => s.id === chosen)) which.value = chosen;
 	}
+	stockLists = list;
+	$("editStock").hidden = !!openList()?.from;
 }
 
 function isLow(item) {
@@ -578,6 +613,7 @@ function openItem(key) {
 	$("orderPart").hidden = $("orderPart").disabled = full || !item.count;
 	$("noOrder").hidden = !$("orderPart").hidden;
 	$("noOrder").textContent = full ? "An order can hold " + MAX_LINES + " different items. Send this one first to order more." : "None in stock right now.";
+	box.querySelector(".extra").hidden = !!openList()?.from;
 	$("min").value = item.min || "";
 	$("setMin").onclick = () => submitting(box, async () => {
 		if (!$("min").checkValidity()) throw new Error("Pick a whole number up to 1,000,000, or leave it empty for no warning.");
@@ -661,6 +697,7 @@ $("cart").onclick = () => {
 	removingPlaces = false;
 	renderPlaces();
 	$("savedNote").hidden = true;
+	$("orderBox").querySelector(".extra").hidden = !!openList()?.from;
 	openForm($("orderBox"));
 };
 $("orderBox").querySelector("form").onsubmit = event => {
@@ -700,14 +737,16 @@ $("save").onclick = async () => {
 // Enter here means save, not send.
 $("saveName").onkeydown = event => { if (event.key === "Enter") { event.preventDefault(); $("save").click(); } };
 
-let places = [], removingPlaces = false;
+let places = [], sharedPlaces = [], removingPlaces = false;
 /** The addresses taken from clipboards: tap to pick one, or to drop it while editing the list. */
 function renderPlaces() {
 	if (!places.length) removingPlaces = false;
 	$("editPlaces").hidden = !places.length;
 	$("editPlaces").textContent = removingPlaces ? "Done" : "Edit list";
-	$("places").hidden = !places.length;
-	$("places").replaceChildren(...places.map(place => {
+	// Only your own can be taken off the list.
+	const shown = removingPlaces ? places : [...places, ...sharedPlaces];
+	$("places").hidden = !shown.length;
+	$("places").replaceChildren(...shown.map(place => {
 		const button = make("button", removingPlaces ? "danger" : "", removingPlaces ? place + "  ✕" : place);
 		button.type = "button";
 		if (removingPlaces) button.setAttribute("aria-label", "Remove " + place);
@@ -726,6 +765,40 @@ function renderPlaces() {
 }
 $("editPlaces").onclick = () => { removingPlaces = !removingPlaces; renderPlaces(); };
 $("address").oninput = () => { if (!removingPlaces) renderPlaces(); };
+
+// Sharing
+
+let sharing = null;
+
+function person(p, action, label, path, body) {
+	const row = make("div", "person"), button = make("button", "", action);
+	button.type = "button";
+	button.setAttribute("aria-label", label);
+	button.onclick = () => changeSharing(path, body);
+	row.append(make("span", "", p.name), button);
+	return row;
+}
+
+function renderSharing() {
+	$("shareWith").replaceChildren(...sharing.with.map(p => person(p, "Stop", "Stop sharing with " + p.name, "/api/share", { player: p.id, on: false })));
+	$("shareOthers").replaceChildren(...sharing.others.map(p => {
+		const button = make("button", "", p.name);
+		button.type = "button";
+		button.onclick = () => changeSharing("/api/share", { player: p.id, on: true });
+		return button;
+	}));
+	$("shareAdd").hidden = !sharing.others.length;
+	$("shareNobody").hidden = sharing.others.length + sharing.with.length > 0;
+	const from = sharing.from.map(p => person(p, "Leave", "Stop seeing what " + p.name + " shares", "/api/share/leave", { player: p.id }));
+	$("shareFrom").replaceChildren(...(from.length ? [make("h2", "", "Shared with you"), ...from] : []));
+}
+
+async function changeSharing(path, body) {
+	wrong($("shareBox"));
+	try { await call(path, body); await refresh(); }
+	catch (e) { token ? wrong($("shareBox"), e.message) : $("shareBox").close(); }
+}
+$("share").onclick = () => openForm($("shareBox"));
 
 // Notifications
 
@@ -842,6 +915,9 @@ async function refresh() {
 		if (before === edits) renderSwitches(state.switches);
 		renderSensors(state.sensors);
 		places = state.addresses;
+		sharedPlaces = state.sharedAddresses;
+		sharing = state.sharing;
+		renderSharing();
 		push = state.push;
 		renderPush();
 		$("noSwitches").hidden = state.switches.length + state.sensors.length > 0;
@@ -881,7 +957,7 @@ $("unlink").onclick = async () => {
 	catch (e) { problem(e.message); }
 };
 $("search").oninput = renderStock;
-$("which").onchange = () => { stock = null; $("items").replaceChildren(); renderSaved(savedOrders); refresh(); };
+$("which").onchange = () => { stock = null; $("editStock").hidden = !!openList()?.from; $("items").replaceChildren(); renderSaved(savedOrders); refresh(); };
 document.addEventListener("visibilitychange", () => { if (token && !document.hidden) refresh(); });
 token ? refresh() : showLogin();
 </script>

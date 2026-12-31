@@ -11,6 +11,7 @@ Control your [Create](https://modrinth.com/mod/create) factory from your real ph
 - **Orders:** pick items on your phone and have them packaged and sent to an address.
 - **Saved orders:** keep an order and send it again with one tap.
 - **Trains:** see where your trains are and where they are headed, and pause or resume their schedules.
+- **Sharing:** let friends use your setup from their own phones.
 
 Early version: it has automated tests, but little real-world play yet. Back up your world first.
 
@@ -49,6 +50,7 @@ Good to know:
 - If you retune a link, right-click it again and its switch moves to the new frequency.
 - If another transmitter on the same frequency is on, switching yours off won't cut the power.
 - Item pictures are drawn by your own game, so new items show a letter until you're online with your phone open to that list. They are kept in the world's `offsite_icons` folder, and drawn again after you rejoin in case you changed resource packs.
+- If several players add the same link, they share one switch: flip it on one phone and it changes on all of them.
 - Any switch can be turned into a sensor, or back, from its ••• menu on the phone. It starts switched off.
 - To set a low-stock warning, tap the item in its stock list. Notifications are turned on per phone, at the bottom of the Stock tab.
 - Clipboard addresses follow Create's own rule: every unticked line that starts with `#`. If you change the clipboard, right-click it again to add the new ones.
@@ -56,6 +58,17 @@ Good to know:
 - One order can hold 9 different items and up to 100 packages.
 - You see the trains you assembled yourself. A paused train finishes its trip first and waits at that station; it never stops between stations.
 - Machines in unloaded chunks don't run, and their stock can't be counted. Use a chunk loader for anything you want to reach while nobody is nearby.
+
+## Sharing
+
+Tap **Sharing** at the bottom of the page and pick a player. They have to be online, or have linked a phone before.
+
+- They see everything on your phone, marked with your name, including what you add later.
+- They can flip switches, order, send saved orders and pause trains. They can't rename, remove or change anything.
+- They order with your access, so your locked networks work for them too.
+- They get your low-stock notifications, if they have notifications turned on.
+- It only goes one way, and it isn't passed on: their friends don't see your things.
+- Either of you can end it at any time.
 
 ## Settings
 
@@ -73,7 +86,7 @@ In `config/offsite-common.toml`:
 - The page uses plain HTTP. **Don't forward the port to the internet.** To use it away from home, use a VPN or an HTTPS reverse proxy (see below).
 - `localNetworkOnly` is a safety net, not a firewall. A proxy or some Docker setups can make outside traffic look local.
 - Codes work once and expire after 5 minutes. After ten wrong codes in a minute, that address has to wait up to a minute. A hundred wrong codes a minute from everybody together pause linking for all.
-- Players only see and control what they added themselves. Networks locked by someone else stay locked.
+- Players only see and control what they added themselves, and what a friend shares with them. Networks locked by someone else stay locked.
 
 ## Using it away from home
 

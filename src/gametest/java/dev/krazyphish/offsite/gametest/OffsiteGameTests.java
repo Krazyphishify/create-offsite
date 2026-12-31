@@ -44,6 +44,7 @@ import dev.krazyphish.offsite.OffsiteService;
 import dev.krazyphish.offsite.Pairing;
 import dev.krazyphish.offsite.PhoneSwitch;
 import dev.krazyphish.offsite.OffsiteNetwork;
+import dev.krazyphish.offsite.WebPush;
 import dev.krazyphish.offsite.OffsiteService.AddResult;
 import dev.krazyphish.offsite.OffsiteService.Added;
 import dev.krazyphish.offsite.OffsiteService.AddedAddresses;
@@ -806,6 +807,141 @@ public class OffsiteGameTests {
 		watch.check();
 	}
 
+	private static boolean isOn(UUID owner) {
+		return state(owner).getAsJsonArray("switches").get(0).getAsJsonObject().get("on").getAsBoolean();
+	}
+
+	@GameTest(template = "empty")
+	public static void everyoneOnALinkSharesOneSwitch(GameTestHelper t) {
+		UUID alice = UUID.randomUUID();
+		UUID bob = UUID.randomUUID();
+		receiver(t, LINK, Items.STRING, Items.STICK);
+		t.startSequence().thenIdle(12)
+			.thenExecute(() -> {
+				add(t, alice, LINK);
+				Offsite.service().setSwitch(alice, firstId(alice, "switches"), true);
+				add(t, bob, LINK);
+				t.assertTrue(isOn(bob), "Bob joins a switch that is on");
+				Offsite.service().setSwitch(bob, firstId(bob, "switches"), false);
+				t.assertFalse(isOn(alice), "Alice sees Bob turn it off");
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				powered(t, LINK, false);
+				Offsite.service().setSwitch(alice, firstId(alice, "switches"), true);
+				Offsite.service().remove(alice, firstId(alice, "switches"));
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				powered(t, LINK, true);
+				t.assertTrue(isOn(bob), "Bob still has it, and it is still on");
+				BlockEntityBehaviour.get(t.getLevel(), t.absolutePos(LINK), LinkBehaviour.TYPE).setFrequency(false, new ItemStack(Items.FEATHER));
+				add(t, alice, LINK);
+				t.assertTrue(isOn(alice), "Alice joins again, on the new frequency");
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				powered(t, LINK, true);
+				Offsite.service().setSwitch(bob, firstId(bob, "switches"), false);
+			})
+			.thenIdle(5)
+			.thenExecute(() -> powered(t, LINK, false))
+			.thenSucceed();
+	}
+
+	@GameTest(template = "empty", timeoutTicks = 200)
+	public static void friendsCanUseButNotChange(GameTestHelper t) {
+		GameProfile alice = new GameProfile(UUID.randomUUID(), "Alice");
+		GameProfile bob = new GameProfile(UUID.randomUUID(), "Bob");
+		UUID a = alice.getId();
+		UUID b = bob.getId();
+		warehouse(t);
+		receiver(t, new BlockPos(5, 2, 5), Items.EGG, Items.STICK);
+		t.startSequence().thenIdle(30)
+			.thenExecute(() -> {
+				OffsiteService service = Offsite.service();
+				add(t, a, STOCK_LINK);
+				add(t, a, new BlockPos(5, 2, 5));
+				UUID stock = firstId(a, "stocks");
+				UUID gate = firstId(a, "switches");
+				String diamond = key(a, "Diamond");
+				List<OrderLine> one = List.of(new OrderLine(diamond, 1));
+				service.setAlert(a, stock, diamond, 500);
+				service.saveOrder(a, stock, "Weekly", one, "Home");
+				UUID saved = firstId(a, "saved");
+
+				t.assertFalse(service.share(alice, b), "nobody we know");
+				// Another test turns on operatorsOnly for everyone.
+				t.getLevel().getServer().getPlayerList().getOps().add(new ServerOpListEntry(bob, 2, false));
+				String phone = Pairing.hash(service.linkPhone(service.pairing.issue(bob), "phone"));
+				OffsiteData data = OffsiteData.get(t.getLevel().getServer());
+				data.pushTargets.put(phone, new WebPush.Target("https://fcm.googleapis.com/x", "a", "b"));
+				t.assertTrue(service.pushPhones(a).isEmpty(), "no notifications before sharing");
+				t.assertFalse(service.share(alice, a), "not with yourself");
+				same(t, OrderResult.GONE, service.order(b, stock, one, "Home"), "before sharing");
+				t.assertTrue(service.share(alice, b), "shared");
+				t.assertTrue(service.share(alice, b), "again is fine");
+
+				same(t, List.of(phone), service.pushPhones(a), "Bob hears about Alice's low stock");
+				// Don't let the watcher really send to the made-up address.
+				data.pushTargets.remove(phone);
+
+				// Bob's own friend gets nothing of Alice's.
+				GameProfile carol = new GameProfile(UUID.randomUUID(), "Carol");
+				service.linkPhone(service.pairing.issue(carol), "phone");
+				t.assertTrue(service.share(bob, carol.getId()), "Bob shares with Carol");
+				same(t, 0, state(carol.getId()).getAsJsonArray("stocks").size(), "not passed on");
+				t.assertFalse(service.setSwitch(carol.getId(), gate, true), "Carol can't flip Alice's switch");
+
+				JsonObject seen = state(b);
+				for (String list : List.of("switches", "stocks", "saved")) {
+					same(t, 1, seen.getAsJsonArray(list).size(), list);
+					same(t, "Alice", seen.getAsJsonArray(list).get(0).getAsJsonObject().get("from").getAsString(), list + " from");
+				}
+				same(t, 1, seen.getAsJsonArray("low").size(), "low");
+				same(t, 0, state(a).getAsJsonObject("sharing").getAsJsonArray("from").size(), "one way only");
+				t.assertFalse(state(a).getAsJsonArray("stocks").get(0).getAsJsonObject().has("from"), "Alice's own");
+
+				t.assertTrue(service.stock(b, stock).getAsJsonArray("items").size() > 0, "sees stock");
+				t.assertTrue(service.setSwitch(b, gate, true) && isOn(a), "flips");
+				same(t, RenameResult.GONE, service.rename(b, stock, "Mine"), "rename list");
+				same(t, RenameResult.GONE, service.rename(b, gate, "Mine"), "rename switch");
+				same(t, RenameResult.GONE, service.rename(b, saved, "Mine"), "rename order");
+				t.assertFalse(service.remove(b, stock) || service.remove(b, gate) || service.remove(b, saved), "remove");
+				t.assertFalse(service.setSensor(b, gate, true), "convert");
+				same(t, AlertResult.GONE, service.setAlert(b, stock, diamond, 0), "warning");
+				same(t, SaveResult.GONE, service.saveOrder(b, stock, "Bob's", one, "Home"), "save order");
+
+				LogisticsNetwork network = network(t);
+				network.locked = true;
+				network.owner = a;
+				same(t, OrderResult.SENT, service.order(b, stock, one, "Home"), "orders from Alice's locked network");
+				network.owner = UUID.randomUUID();
+				same(t, OrderResult.LOCKED, service.order(b, stock, one, "Home"), "but not if Alice is locked out too");
+				network.locked = false;
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				OffsiteService service = Offsite.service();
+				UUID stock = firstId(a, "stocks");
+				same(t, OrderResult.SENT, service.sendSaved(b, firstId(a, "saved")), "sends a saved order");
+				add(t, b, new BlockPos(5, 2, 5));
+				same(t, 1, state(b).getAsJsonArray("switches").size(), "no duplicate once Bob adds it too");
+				t.assertFalse(state(b).getAsJsonArray("switches").get(0).getAsJsonObject().has("from"), "Bob's own");
+				OffsiteData back = load(OffsiteData.get(t.getLevel().getServer())
+					.save(new CompoundTag(), t.getLevel().registryAccess()), t);
+				t.assertTrue(back.shares.contains(new OffsiteData.Share(alice, bob)), "saved");
+
+				service.unshare(b, a);
+				t.assertTrue(service.stock(b, stock) != null, "the wrong way around ends nothing");
+				service.unshare(a, b);
+				t.assertTrue(service.stock(b, stock) == null, "over");
+				same(t, 0, state(b).getAsJsonArray("stocks").size(), "gone from Bob's phone");
+				same(t, OrderResult.GONE, service.sendSaved(b, firstId(a, "saved")), "can't send any more");
+			})
+			.thenSucceed();
+	}
+
 	private static String key(UUID owner, String name) {
 		for (var item : Offsite.service().stock(owner, firstId(owner, "stocks")).getAsJsonArray("items"))
 			if (item.getAsJsonObject().get("name").getAsString().equals(name))
@@ -1061,6 +1197,9 @@ public class OffsiteGameTests {
 		status(200, http("/api/push/off", token, "{}"), "push off");
 		if (!http("/api/state", token, null).body().contains("\"on\":false,\"address\""))
 			throw new IllegalStateException("push should be off");
+		status(404, http("/api/share", token, "{\"player\":\"" + UUID.randomUUID() + "\",\"on\":true}"), "share with a stranger");
+		status(400, http("/api/share", token, "{\"player\":\"" + UUID.randomUUID() + "\"}"), "share or not?");
+		status(200, http("/api/share/leave", token, "{\"player\":\"" + UUID.randomUUID() + "\"}"), "leave nothing");
 		status(400, http("/api/rename", token, "{\"id\":\"" + id + "\",\"name\":\"\"}"), "blank name");
 		status(200, http("/api/rename", token, "{\"id\":\"" + id + "\",\"name\":\"Gate\"}"), "rename");
 		status(404, http("/api/remove", token, "{\"id\":\"" + UUID.randomUUID() + "\"}"), "remove unknown");

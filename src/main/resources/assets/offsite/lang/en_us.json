@@ -17,6 +17,7 @@
 	"offsite.addresses.none": "No addresses on this clipboard. Start their lines with #",
 	"offsite.addresses.none_fit": "These addresses are longer than 25 letters, or your phone's list is full",
 	"offsite.addresses.skipped": " (%s too long or no room)",
+	"offsite.shared": "%s shared their Off-Site setup with you. It's on your phone now.",
 	"offsite.screen.settings": "Settings",
 	"offsite.screen.link": "Link phone",
 	"offsite.screen.unlink": "Unlink all",

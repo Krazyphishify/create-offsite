@@ -108,7 +108,12 @@ public class TrainGameTests {
 			.thenWaitUntil(() -> t.assertTrue(train.getCurrentStation() == blockEntity(stationA).getStation(), "gets back to where it started"))
 			.thenExecute(() -> {
 				t.assertFalse(train.derailed, "no derailment");
-				t.assertTrue(Offsite.service().setTrainPaused(owner, train.id, true) && train.runtime.paused, "pauses at once in a station");
+				GameProfile friend = new GameProfile(UUID.randomUUID(), "Friend");
+				t.assertFalse(Offsite.service().setTrainPaused(friend.getId(), train.id, true), "not a stranger's to pause");
+				Offsite.service().linkPhone(Offsite.service().pairing.issue(friend), "phone");
+				t.assertTrue(Offsite.service().share(new GameProfile(owner, "Driver"), friend.getId()), "shared");
+				t.assertTrue(Offsite.service().state(friend).getAsJsonArray("trains").get(0).getAsJsonObject().get("from").getAsString().equals("Driver"), "friend sees whose it is");
+				t.assertTrue(Offsite.service().setTrainPaused(friend.getId(), train.id, true) && train.runtime.paused, "friend pauses it, at once in a station");
 				Create.RAILWAYS.removeTrain(train.id);
 				forceChunks(false);
 			})

@@ -30,6 +30,11 @@ public class OffsiteData extends SavedData {
 	/** Flags an item on that stock list once there are fewer than this many. Told is whether the owner has heard about it. */
 	public record Alert(UUID stock, ItemStack item, int min, boolean told) {}
 
+	/** Lets the friend use whatever the owner has on their phone. */
+	public record Share(GameProfile owner, GameProfile friend) {}
+
+	public final List<Share> shares = new ArrayList<>();
+
 	public record OrderItem(ItemStack item, int count) {}
 
 	/** An order to send again from the same stock list. */
@@ -84,6 +89,11 @@ public class OffsiteData extends SavedData {
 			// The item's mod is gone, so there is nothing left to run out of.
 			if (!item.isEmpty())
 				data.alerts.add(new Alert(a.getUUID("Stock"), item, a.getInt("Min"), a.getBoolean("Told")));
+		}
+		for (Tag t : tag.getList("Shares", Tag.TAG_COMPOUND)) {
+			CompoundTag s = (CompoundTag) t;
+			data.shares.add(new Share(new GameProfile(s.getUUID("Owner"), s.getString("OwnerName")),
+				new GameProfile(s.getUUID("Friend"), s.getString("FriendName"))));
 		}
 		for (Tag t : tag.getList("SavedOrders", Tag.TAG_COMPOUND)) {
 			CompoundTag o = (CompoundTag) t;
@@ -144,6 +154,17 @@ public class OffsiteData extends SavedData {
 			alertList.add(t);
 		}
 		tag.put("Alerts", alertList);
+
+		ListTag shareList = new ListTag();
+		for (Share s : shares) {
+			CompoundTag t = new CompoundTag();
+			t.putUUID("Owner", s.owner().getId());
+			t.putString("OwnerName", s.owner().getName());
+			t.putUUID("Friend", s.friend().getId());
+			t.putString("FriendName", s.friend().getName());
+			shareList.add(t);
+		}
+		tag.put("Shares", shareList);
 
 		ListTag orderList = new ListTag();
 		for (SavedOrder o : savedOrders) {
