@@ -5,6 +5,7 @@
 	"item.offsite.offsite_link.sneak": "Sneak and right-click for settings",
 	"offsite.operators_only": "Only operators can use this here",
 	"offsite.add.switch": "Added switch \"%s\"",
+	"offsite.add.sensor": "Added sensor \"%s\"",
 	"offsite.add.stock": "Added stock list \"%s\"",
 	"offsite.add.retuned": "\"%s\" now uses this link's new frequency",
 	"offsite.add.already_added": "Already on your phone as \"%s\"",

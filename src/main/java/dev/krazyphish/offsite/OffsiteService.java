@@ -14,6 +14,7 @@ import com.mojang.authlib.GameProfile;
 import com.simibubi.create.Create;
 import com.simibubi.create.content.logistics.BigItemStack;
 import com.simibubi.create.content.logistics.box.PackageItem;
+import com.simibubi.create.content.logistics.packager.InventorySummary;
 import com.simibubi.create.content.logistics.packager.PackagingRequest;
 import com.simibubi.create.content.logistics.packagerLink.LogisticallyLinkedBehaviour;
 import com.simibubi.create.content.logistics.packagerLink.LogisticallyLinkedBehaviour.RequestType;
@@ -22,11 +23,13 @@ import com.simibubi.create.content.logistics.packagerLink.LogisticsNetwork;
 import com.simibubi.create.content.logistics.stockTicker.PackageOrderWithCrafts;
 import com.simibubi.create.content.redstone.link.IRedstoneLinkable;
 import com.simibubi.create.content.redstone.link.LinkBehaviour;
+import com.simibubi.create.content.redstone.link.RedstoneLinkBlockEntity;
 import com.simibubi.create.content.redstone.link.RedstoneLinkNetworkHandler.Frequency;
 import com.simibubi.create.content.trains.entity.Train;
 import com.simibubi.create.content.trains.station.GlobalStation;
 import com.simibubi.create.foundation.blockEntity.behaviour.BlockEntityBehaviour;
 
+import dev.krazyphish.offsite.OffsiteData.Alert;
 import dev.krazyphish.offsite.OffsiteData.StockView;
 import net.createmod.catnip.data.Couple;
 import net.minecraft.core.BlockPos;
@@ -38,6 +41,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.neoforge.network.PacketDistributor;
 
@@ -53,7 +57,7 @@ public class OffsiteService {
 	public static final int MAX_ADDRESS_LENGTH = 25;
 
 	public enum AddResult {
-		SWITCH, STOCK, RETUNED, ALREADY_ADDED, NOTHING_THERE, NO_FREQUENCY, LOCKED
+		SWITCH, SENSOR, STOCK, RETUNED, ALREADY_ADDED, NOTHING_THERE, NO_FREQUENCY, LOCKED
 	}
 
 	/** The name is what it is called on the phone, or empty if nothing was added. */
@@ -65,6 +69,14 @@ public class OffsiteService {
 
 	public enum OrderResult {
 		SENT, GONE, LOCKED, BAD_ORDER, TOO_BIG, NOT_ENOUGH, BUSY
+	}
+
+	/** Per stock list. Plenty, and keeps the phone's regular check cheap. */
+	public static final int MAX_ALERTS = 100;
+	public static final int MAX_ALERT_AMOUNT = 1_000_000;
+
+	public enum AlertResult {
+		OK, GONE, BAD_AMOUNT, TOO_MANY
 	}
 
 	public record OrderLine(String key, int count) {}
@@ -175,11 +187,11 @@ public class OffsiteService {
 
 		String name = freeName(owner, Stream.of(first, second).filter(s -> !s.isEmpty())
 			.map(s -> s.getHoverName().getString()).collect(Collectors.joining(" + ")));
-		PhoneSwitch added = new PhoneSwitch(UUID.randomUUID(), owner, name, where, mark, key, false);
+		PhoneSwitch added = new PhoneSwitch(UUID.randomUUID(), owner, name, where, mark, key, false, !link.isListening());
 		data.switches.add(added);
 		data.setDirty();
 		Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, added);
-		return new Added(AddResult.SWITCH, name);
+		return new Added(added.isSensor() ? AddResult.SENSOR : AddResult.SWITCH, name);
 	}
 
 	/** Shortens the name to fit, and numbers it if it is already in use. */
@@ -231,8 +243,10 @@ public class OffsiteService {
 			return true;
 		}
 		boolean gone = findStock(owner, id).map(data.stocks::remove).orElse(false);
-		if (gone)
+		if (gone) {
+			data.alerts.removeIf(a -> a.stock().equals(id));
 			data.setDirty();
+		}
 		return gone;
 	}
 
@@ -337,7 +351,7 @@ public class OffsiteService {
 	/** False if this player has no such switch. */
 	public boolean setSwitch(UUID owner, UUID id, boolean on) {
 		Optional<PhoneSwitch> found = findSwitch(owner, id);
-		if (found.isEmpty())
+		if (found.isEmpty() || found.get().isSensor())
 			return false;
 		followLinks();
 		PhoneSwitch target = found.get();
@@ -349,17 +363,51 @@ public class OffsiteService {
 		return true;
 	}
 
+	/** Turns a switch into a sensor or back. False if this player has no such thing. */
+	public boolean setSensor(UUID owner, UUID id, boolean sensor) {
+		Optional<PhoneSwitch> found = findSwitch(owner, id);
+		if (found.isEmpty())
+			return false;
+		PhoneSwitch target = found.get();
+		if (target.isSensor() == sensor)
+			return true;
+		target.setSensor(sensor);
+		data.setDirty();
+		ServerLevel level = server.getLevel(target.pos().dimension());
+		if (level != null)
+			Create.REDSTONE_LINK_NETWORK_HANDLER.updateNetworkOf(level, target);
+		return true;
+	}
+
+	/** What the link itself is sending or receiving, whatever else is on its frequency. */
+	private static int strength(LinkBehaviour link) {
+		if (!link.isListening())
+			return link.getTransmittedStrength();
+		if (link.blockEntity instanceof RedstoneLinkBlockEntity block)
+			return block.getReceivedSignal();
+		// Other mods' receivers only show whether they are powered.
+		return link.blockEntity.getBlockState().getOptionalValue(BlockStateProperties.POWERED).orElse(false) ? 15 : 0;
+	}
+
 	// What the phone sees
 
 	public JsonObject state(GameProfile player) {
 		JsonArray switches = new JsonArray();
+		JsonArray sensors = new JsonArray();
 		switches(player.getId()).forEach(s -> {
 			ServerLevel level = server.getLevel(s.pos().dimension());
 			JsonObject json = new JsonObject();
 			json.addProperty("id", s.id.toString());
 			json.addProperty("name", s.name());
-			json.addProperty("on", s.isOn());
 			json.addProperty("loaded", level != null && level.isLoaded(s.pos().pos()));
+			if (s.isSensor()) {
+				LinkBehaviour link = linkAt(s.pos());
+				if (link != null)
+					json.addProperty("strength", strength(link));
+				sensors.add(json);
+				return;
+			}
+			json.addProperty("on", s.isOn());
 			switches.add(json);
 		});
 		JsonArray stocks = new JsonArray();
@@ -372,6 +420,8 @@ public class OffsiteService {
 		JsonObject json = new JsonObject();
 		json.addProperty("player", player.getName());
 		json.add("switches", switches);
+		json.add("sensors", sensors);
+		json.add("low", low(player.getId()));
 		json.add("stocks", stocks);
 		json.add("trains", trains(player.getId()));
 		return json;
@@ -401,7 +451,13 @@ public class OffsiteService {
 		json.addProperty("unloadedLinks", Create.LOGISTICS.getUnloadedLinkCount(networkId));
 		// Not getStacksByCount: that caches a sorted list inside a summary Create still shares with others.
 		// And not the cached summary, which reads too low for up to a second after an order.
-		List<BigItemStack> stacks = LogisticsManager.getSummaryOfNetwork(networkId, true).getStacks();
+		InventorySummary summary = LogisticsManager.getSummaryOfNetwork(networkId, true);
+		List<BigItemStack> stacks = new ArrayList<>(summary.getStacks());
+		List<Alert> alerts = data.alerts.stream().filter(a -> a.stock().equals(id)).toList();
+		// Things with an alert stay on the list when they run out. That is when they matter most.
+		for (Alert alert : alerts)
+			if (summary.getCountOf(alert.item()) == 0)
+				stacks.add(new BigItemStack(alert.item(), 0));
 		for (BigItemStack stack : stacks) {
 			JsonObject item = new JsonObject();
 			item.addProperty("key", itemKey(stack.stack));
@@ -413,9 +469,63 @@ public class OffsiteService {
 			item.addProperty("endless", stack.isInfinite());
 			item.addProperty("stack", stack.stack.getMaxStackSize());
 			item.addProperty("most", Math.min(stack.count, perPackage(stack.stack) * MAX_ORDER_PACKAGES));
+			alerts.stream().filter(a -> ItemStack.isSameItemSameComponents(a.item(), stack.stack)).findFirst()
+				.ifPresent(a -> item.addProperty("min", a.min()));
 			items.add(item);
 		}
 		return json;
+	}
+
+	private JsonArray low(UUID owner) {
+		JsonArray low = new JsonArray();
+		stocks(owner).forEach(s -> {
+			List<Alert> alerts = data.alerts.stream().filter(a -> a.stock().equals(s.id())).toList();
+			LogisticsNetwork network = Create.LOGISTICS.logisticsNetworks.get(s.network());
+			if (alerts.isEmpty() || network == null || lockedFor(owner, network))
+				return;
+			int unloaded = Create.LOGISTICS.getUnloadedLinkCount(s.network());
+			// Nothing to count is not the same as nothing left.
+			if (unloaded >= network.totalLinks.size())
+				return;
+			InventorySummary summary = LogisticsManager.getSummaryOfNetwork(s.network(), true);
+			for (Alert alert : alerts) {
+				int count = summary.getCountOf(alert.item());
+				if (count >= alert.min())
+					continue;
+				JsonObject json = new JsonObject();
+				json.addProperty("stock", s.id().toString());
+				json.addProperty("key", itemKey(alert.item()));
+				json.addProperty("name", alert.item().getHoverName().getString());
+				json.addProperty("count", count);
+				json.addProperty("min", alert.min());
+				json.addProperty("partial", unloaded > 0);
+				low.add(json);
+			}
+		});
+		return low;
+	}
+
+	/** A minimum of 0 takes the alert away. */
+	public AlertResult setAlert(UUID owner, UUID id, String key, int min) {
+		if (min < 0 || min > MAX_ALERT_AMOUNT)
+			return AlertResult.BAD_AMOUNT;
+		Optional<StockView> found = findStock(owner, id);
+		if (found.isEmpty() || lockedFor(owner, Create.LOGISTICS.logisticsNetworks.get(found.get().network())))
+			return AlertResult.GONE;
+		Optional<Alert> old = data.alerts.stream()
+			.filter(a -> a.stock().equals(id) && itemKey(a.item()).equals(key)).findFirst();
+		Optional<ItemStack> item = old.map(Alert::item)
+			.or(() -> LogisticsManager.getSummaryOfNetwork(found.get().network(), true).getStacks().stream()
+				.map(s -> s.stack).filter(s -> itemKey(s).equals(key)).findFirst());
+		if (item.isEmpty())
+			return AlertResult.GONE;
+		if (min > 0 && old.isEmpty() && data.alerts.stream().filter(a -> a.stock().equals(id)).count() >= MAX_ALERTS)
+			return AlertResult.TOO_MANY;
+		old.ifPresent(data.alerts::remove);
+		if (min > 0)
+			data.alerts.add(new Alert(id, item.get().copyWithCount(1), min));
+		data.setDirty();
+		return AlertResult.OK;
 	}
 
 	private static JsonArray trains(UUID owner) {

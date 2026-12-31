@@ -156,11 +156,30 @@ public class WebServer {
 			case "/api/switch" -> {
 				JsonObject body = body(exchange);
 				UUID id = uuid(body, "id");
-				JsonElement on = body.get("on");
-				if (on == null || !on.isJsonPrimitive() || !on.getAsJsonPrimitive().isBoolean())
-					throw new HttpError(400, "\"on\" must be true or false");
-				if (!onServer(() -> service.setSwitch(player.getId(), id, on.getAsBoolean())))
+				boolean on = bool(body, "on");
+				if (!onServer(() -> service.setSwitch(player.getId(), id, on)))
 					throw new HttpError(404, "That switch is gone");
+				return new JsonObject();
+			}
+			case "/api/sensor" -> {
+				JsonObject body = body(exchange);
+				UUID id = uuid(body, "id");
+				boolean sensor = bool(body, "sensor");
+				if (!onServer(() -> service.setSensor(player.getId(), id, sensor)))
+					throw new HttpError(404, "That's already gone");
+				return new JsonObject();
+			}
+			case "/api/alert" -> {
+				JsonObject body = body(exchange);
+				UUID id = uuid(body, "id");
+				String key = string(body, "key");
+				int min = wholeNumber(body, "min");
+				switch (onServer(() -> service.setAlert(player.getId(), id, key, min))) {
+					case OK -> {}
+					case GONE -> throw new HttpError(404, "That item isn't in stock any more");
+					case BAD_AMOUNT -> throw new HttpError(400, "Pick a number from 0 to 1,000,000");
+					case TOO_MANY -> throw new HttpError(409, "This stock list already has " + OffsiteService.MAX_ALERTS + " alerts");
+				}
 				return new JsonObject();
 			}
 			case "/api/rename" -> {
@@ -260,13 +279,24 @@ public class WebServer {
 		for (JsonElement item : items) {
 			if (!(item instanceof JsonObject line))
 				throw new HttpError(400, "Each item must be an object");
-			try {
-				lines.add(new OrderLine(string(line, "key"), new BigDecimal(string(line, "count")).intValueExact()));
-			} catch (ArithmeticException | NumberFormatException e) {
-				throw new HttpError(400, "\"count\" must be a whole number");
-			}
+			lines.add(new OrderLine(string(line, "key"), wholeNumber(line, "count")));
 		}
 		return lines;
+	}
+
+	private static int wholeNumber(JsonObject body, String key) throws HttpError {
+		try {
+			return new BigDecimal(string(body, key)).intValueExact();
+		} catch (ArithmeticException | NumberFormatException e) {
+			throw new HttpError(400, "\"" + key + "\" must be a whole number");
+		}
+	}
+
+	private static boolean bool(JsonObject body, String key) throws HttpError {
+		JsonElement value = body.get(key);
+		if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean())
+			throw new HttpError(400, "\"" + key + "\" must be true or false");
+		return value.getAsBoolean();
 	}
 
 	private static UUID uuid(JsonObject body, String key) throws HttpError {

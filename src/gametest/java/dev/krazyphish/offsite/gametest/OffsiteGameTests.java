@@ -37,6 +37,7 @@ import dev.krazyphish.offsite.PhoneSwitch;
 import dev.krazyphish.offsite.OffsiteNetwork;
 import dev.krazyphish.offsite.OffsiteService.AddResult;
 import dev.krazyphish.offsite.OffsiteService.Added;
+import dev.krazyphish.offsite.OffsiteService.AlertResult;
 import dev.krazyphish.offsite.OffsiteService.OrderLine;
 import dev.krazyphish.offsite.OffsiteService.OrderResult;
 import dev.krazyphish.offsite.OffsiteService.RenameResult;
@@ -464,6 +465,131 @@ public class OffsiteGameTests {
 		t.succeed();
 	}
 
+	private static JsonObject sensor(UUID owner) {
+		return state(owner).getAsJsonArray("sensors").get(0).getAsJsonObject();
+	}
+
+	@GameTest(template = "empty")
+	public static void sendingLinksBecomeSensors(GameTestHelper t) {
+		UUID owner = UUID.randomUUID();
+		receiver(t, OTHER, Items.BRICK, Items.STICK);
+		t.setBlock(LINK.below(), Blocks.STONE);
+		t.setBlock(LINK, AllBlocks.REDSTONE_LINK.getDefaultState().setValue(RedstoneLinkBlock.FACING, Direction.UP));
+		t.runAfterDelay(6, () -> {
+			LinkBehaviour link = BlockEntityBehaviour.get(t.getLevel(), t.absolutePos(LINK), LinkBehaviour.TYPE);
+			link.setFrequency(true, new ItemStack(Items.BRICK));
+			link.setFrequency(false, new ItemStack(Items.STICK));
+		});
+		t.startSequence().thenIdle(12)
+			.thenExecute(() -> {
+				same(t, new Added(AddResult.SENSOR, "Brick + Stick"), add(t, owner, LINK), "add");
+				same(t, 0, state(owner).getAsJsonArray("switches").size(), "not a switch");
+				same(t, 0, sensor(owner).get("strength").getAsInt(), "unpowered");
+				t.setBlock(LINK.below(), Blocks.REDSTONE_BLOCK);
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				same(t, 15, sensor(owner).get("strength").getAsInt(), "powered");
+				UUID id = firstId(owner, "sensors");
+				OffsiteService service = Offsite.service();
+				t.assertFalse(service.setSwitch(owner, id, true), "a sensor can't be flipped");
+				t.assertFalse(service.setSensor(UUID.randomUUID(), id, false), "stranger refused");
+				t.setBlock(LINK.below(), Blocks.STONE);
+				t.assertTrue(service.setSensor(owner, id, false), "now a switch");
+				t.assertTrue(service.setSwitch(owner, id, true), "which can be flipped");
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				powered(t, OTHER, true);
+				Offsite.service().setSensor(owner, firstId(owner, "switches"), true);
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				powered(t, OTHER, false);
+				OffsiteData back = load(OffsiteData.get(t.getLevel().getServer())
+					.save(new CompoundTag(), t.getLevel().registryAccess()), t);
+				t.assertTrue(back.switches.stream().filter(s -> s.owner.equals(owner)).allMatch(PhoneSwitch::isSensor), "saved as a sensor");
+				t.setBlock(LINK, Blocks.AIR);
+				t.assertFalse(sensor(owner).has("strength"), "no reading without the link");
+			})
+			.thenSucceed();
+	}
+
+	/** A receiving link can be read too: it shows what it gets. */
+	@GameTest(template = "empty")
+	public static void sensorsReadReceivers(GameTestHelper t) {
+		UUID owner = UUID.randomUUID();
+		UUID other = UUID.randomUUID();
+		receiver(t, LINK, Items.BONE, Items.STICK);
+		t.startSequence().thenIdle(12)
+			.thenExecute(() -> {
+				add(t, owner, LINK);
+				Offsite.service().setSensor(owner, firstId(owner, "switches"), true);
+				add(t, other, LINK);
+				Offsite.service().setSwitch(other, firstId(other, "switches"), true);
+			})
+			.thenIdle(5)
+			.thenExecute(() -> same(t, 15, sensor(owner).get("strength").getAsInt(), "received"))
+			.thenSucceed();
+	}
+
+	private static JsonArray low(UUID owner) {
+		return state(owner).getAsJsonArray("low");
+	}
+
+	@GameTest(template = "empty", timeoutTicks = 200)
+	public static void lowStockIsFlagged(GameTestHelper t) {
+		UUID owner = UUID.randomUUID();
+		warehouse(t);
+		t.startSequence().thenIdle(30)
+			.thenExecute(() -> {
+				add(t, owner, STOCK_LINK);
+				OffsiteService service = Offsite.service();
+				UUID id = firstId(owner, "stocks");
+				String diamond = key(owner, "Diamond");
+				same(t, AlertResult.GONE, service.setAlert(UUID.randomUUID(), id, diamond, 5), "stranger");
+				same(t, AlertResult.GONE, service.setAlert(owner, id, "minecraft:dirt#0", 5), "not in stock");
+				same(t, AlertResult.BAD_AMOUNT, service.setAlert(owner, id, diamond, -1), "negative");
+				same(t, AlertResult.BAD_AMOUNT, service.setAlert(owner, id, diamond, 1_000_001), "too high");
+				same(t, AlertResult.OK, service.setAlert(owner, id, diamond, 1_000_000), "highest");
+				same(t, 1, low(owner).size(), "70 is below a million");
+				same(t, AlertResult.OK, service.setAlert(owner, id, diamond, 70), "exactly what's there");
+				same(t, 0, low(owner).size(), "70 isn't below 70");
+				same(t, AlertResult.OK, service.setAlert(owner, id, diamond, 71), "one more");
+				JsonObject alert = low(owner).get(0).getAsJsonObject();
+				same(t, 70, alert.get("count").getAsInt(), "count");
+				same(t, 71, alert.get("min").getAsInt(), "min");
+				t.assertFalse(alert.get("partial").getAsBoolean(), "everything is loaded");
+				same(t, 1L, OffsiteData.get(t.getLevel().getServer()).alerts.stream().filter(a -> a.stock().equals(id)).count(), "alerts kept");
+				BarrelBlockEntity barrel = t.getBlockEntity(STOCK_LINK.below(2));
+				barrel.setItem(0, ItemStack.EMPTY);
+				barrel.setItem(1, ItemStack.EMPTY);
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				UUID id = firstId(owner, "stocks");
+				same(t, 0, low(owner).get(0).getAsJsonObject().get("count").getAsInt(), "ran out");
+				same(t, 2, Offsite.service().stock(owner, id).getAsJsonArray("items").size(), "still listed");
+				String diamond = key(owner, "Diamond");
+				same(t, OrderResult.NOT_ENOUGH, Offsite.service().order(owner, id, List.of(new OrderLine(diamond, 1)), "Home"), "can't order it");
+				OffsiteData back = load(OffsiteData.get(t.getLevel().getServer())
+					.save(new CompoundTag(), t.getLevel().registryAccess()), t);
+				t.assertTrue(back.alerts.stream().anyMatch(a -> a.stock().equals(id) && a.min() == 71 && a.item().is(Items.DIAMOND)), "saved");
+				LogisticsNetwork network = network(t);
+				network.locked = true;
+				network.owner = UUID.randomUUID();
+				same(t, 0, low(owner).size(), "nothing leaks from a locked network");
+				network.locked = false;
+				same(t, AlertResult.OK, Offsite.service().setAlert(owner, id, diamond, 0), "cleared while at zero");
+				same(t, 0, low(owner).size(), "no alert");
+				same(t, 1, Offsite.service().stock(owner, id).getAsJsonArray("items").size(), "gone from the list");
+				Offsite.service().setAlert(owner, id, key(owner, "Cogwheel"), 9);
+				Offsite.service().remove(owner, id);
+				t.assertFalse(OffsiteData.get(t.getLevel().getServer()).alerts.stream().anyMatch(a -> a.stock().equals(id)), "alerts go with their list");
+			})
+			.thenSucceed();
+	}
+
 	private static String key(UUID owner, String name) {
 		for (var item : Offsite.service().stock(owner, firstId(owner, "stocks")).getAsJsonArray("items"))
 			if (item.getAsJsonObject().get("name").getAsString().equals(name))
@@ -688,6 +814,10 @@ public class OffsiteGameTests {
 		status(400, http("/api/order", token, "{\"id\":\"" + id + "\",\"address\":\"Home\",\"items\":[{\"key\":\"a\",\"count\":1.5}]}"), "half an item");
 		status(400, http("/api/order", token, "{\"id\":\"" + id + "\",\"address\":\"Home\",\"items\":[{\"key\":\"a\",\"count\":99999999999}]}"), "huge order");
 		status(404, http("/api/order", token, "{\"id\":\"" + id + "\",\"address\":\"Home\",\"items\":[{\"key\":\"a\",\"count\":1}]}"), "order from a switch");
+		status(400, http("/api/sensor", token, "{\"id\":\"" + id + "\"}"), "sensor or not?");
+		status(404, http("/api/sensor", token, "{\"id\":\"" + UUID.randomUUID() + "\",\"sensor\":true}"), "unknown sensor");
+		status(400, http("/api/alert", token, "{\"id\":\"" + id + "\",\"key\":\"a\",\"min\":1.5}"), "half a minimum");
+		status(404, http("/api/alert", token, "{\"id\":\"" + id + "\",\"key\":\"a\",\"min\":5}"), "alert on a switch");
 		status(400, http("/api/rename", token, "{\"id\":\"" + id + "\",\"name\":\"\"}"), "blank name");
 		status(200, http("/api/rename", token, "{\"id\":\"" + id + "\",\"name\":\"Gate\"}"), "rename");
 		status(404, http("/api/remove", token, "{\"id\":\"" + UUID.randomUUID() + "\"}"), "remove unknown");

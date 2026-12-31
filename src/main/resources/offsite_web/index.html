@@ -100,6 +100,23 @@ nav { display: flex; gap: 6px; padding: 5px; margin: 16px 0 18px; background: va
 nav button { flex: 1; min-height: 44px; border: 0; border-radius: 7px; background: none; color: var(--dim); font-weight: 600; }
 nav button[aria-current=true] { background: var(--plate); color: var(--glow); }
 
+#items .low b, .alert b { color: var(--bad); }
+#items .low em { color: var(--bad); }
+.sensor { align-items: center; padding-left: 16px; min-height: 72px; }
+.sensor .label { flex: 1; min-width: 0; padding: 14px 0; overflow-wrap: anywhere; font-weight: 600; }
+.sensor meter { flex: none; width: 64px; height: 14px; border-radius: 7px; background: var(--slot); border: 0; appearance: none; overflow: hidden; }
+.sensor meter::-webkit-meter-bar { background: var(--slot); border: 0; border-radius: 7px; height: 14px; }
+.sensor meter::-webkit-meter-optimum-value { background: var(--glow); }
+.sensor meter::-moz-meter-bar { background: var(--glow); }
+.sensor.live small { color: var(--glow); }
+.alert {
+	width: 100%; display: flex; justify-content: space-between; gap: 12px; text-align: left; padding: 12px 14px; min-height: 48px;
+	margin-bottom: 8px; background: #46271f; border: 0; border-radius: 8px; color: #ffd9cf; overflow-wrap: anywhere;
+}
+#lowPart { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--edge); }
+#lowPart div { display: flex; gap: 8px; }
+#lowPart button { flex: none; min-height: 48px; padding: 0 18px; border: 1px solid var(--edge); border-radius: 8px; background: var(--ground); }
+
 #cart {
 	position: sticky; bottom: calc(env(safe-area-inset-bottom) + 12px); margin-top: 16px;
 	box-shadow: 0 6px 24px #000a;
@@ -108,6 +125,7 @@ dialog {
 	width: min(30rem, calc(100vw - 32px)); max-height: 85vh; overflow: auto; padding: 20px; color: var(--text);
 	background: var(--plate); border: 2px solid var(--brass); border-radius: 12px;
 }
+fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 dialog::backdrop { background: #0b0e0fcc; }
 dialog h2 { margin: 0 0 12px; overflow-wrap: anywhere; }
 dialog label { display: block; margin-bottom: 6px; color: var(--dim); }
@@ -145,18 +163,20 @@ footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; t
 	<div id="app" hidden>
 		<h1>Off-Site</h1>
 		<nav>
-			<button type="button" data-tab="switches">Switches</button>
+			<button type="button" data-tab="switches">Redstone</button>
 			<button type="button" data-tab="stock">Stock</button>
 			<button type="button" data-tab="trains">Trains</button>
 		</nav>
 		<div id="done" role="status" hidden></div>
 		<section data-page="switches">
 			<div id="switches"></div>
-			<p id="noSwitches" hidden>None yet. In Minecraft, right-click a Redstone Link with your Off-Site Link.</p>
+			<div id="sensorPart"><h2>Sensors</h2><div id="sensors"></div></div>
+			<p id="noSwitches" hidden>None yet. In Minecraft, right-click a Redstone Link with your Off-Site Link. A link that receives becomes a switch, and one that sends becomes a sensor.</p>
 		</section>
 		<section data-page="stock">
 			<p id="noStocks" hidden>None yet. In Minecraft, right-click a Stock Link or Stock Ticker with your Off-Site Link.</p>
 			<div id="stock" hidden>
+				<div id="low"></div>
 				<div id="tools">
 					<select id="which" aria-label="Stock list"></select>
 					<input id="search" type="search" placeholder="Search items" aria-label="Search items">
@@ -176,11 +196,22 @@ footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; t
 
 	<dialog id="itemBox"><form method="dialog">
 		<h2 id="itemName"></h2>
-		<label for="amount">How many? <span id="itemStock"></span></label>
-		<input id="amount" type="number" inputmode="numeric" min="1" step="1" required>
-		<div class="steps" id="steps"></div>
-		<button class="primary" value="add">Add to order</button>
-		<button class="plain" value="cancel" formnovalidate>Cancel</button>
+		<p id="noOrder" hidden></p>
+		<fieldset id="orderPart">
+			<label for="amount">How many? <span id="itemStock"></span></label>
+			<input id="amount" type="number" inputmode="numeric" min="1" step="1" required>
+			<div class="steps" id="steps"></div>
+			<button class="primary" value="add">Add to order</button>
+		</fieldset>
+		<div id="lowPart">
+			<label for="min">Warn me when there are fewer than</label>
+			<div>
+				<input id="min" type="number" inputmode="numeric" min="0" max="1000000" step="1" placeholder="No warning">
+				<button id="setMin" type="button">Save</button>
+			</div>
+			<p class="wrong" role="alert" hidden></p>
+		</div>
+		<button class="plain" type="button" data-close>Close</button>
 	</form></dialog>
 
 	<dialog id="orderBox"><form>
@@ -195,11 +226,12 @@ footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; t
 	</form></dialog>
 
 	<dialog id="editBox"><form>
-		<h2>Rename or remove</h2>
+		<h2>Edit</h2>
 		<label for="newName">Name</label>
 		<input id="newName" maxlength="32" autocomplete="off" required>
 		<p class="wrong" role="alert" hidden></p>
 		<button class="primary">Save name</button>
+		<button class="plain" type="button" id="convert"></button>
 		<button class="plain danger" type="button" id="remove">Remove from phone</button>
 		<button class="plain" type="button" data-close>Cancel</button>
 	</form></dialog>
@@ -282,15 +314,58 @@ function renderSwitches(list) {
 		el.onclick = () => flip(el, s.id);
 		const edit = make("button", "edit", "•••");
 		edit.type = "button";
-		edit.onclick = () => openEdit(s.id, card.querySelector(".name").textContent);
+		edit.onclick = () => openEdit(s.id, card.querySelector(".name").textContent, "switch");
 		card.append(el, edit);
 		return card;
 	}, (card, s) => {
 		card.querySelector(".name").textContent = s.name;
-		card.querySelector(".edit").setAttribute("aria-label", "Rename or remove " + s.name);
+		card.querySelector(".edit").setAttribute("aria-label", "Change " + s.name);
 		paintSwitch(card.firstChild, s.on, s.loaded);
 	});
-	$("noSwitches").hidden = list.length > 0;
+}
+
+function sensorText(s) {
+	if (!s.loaded) return "Area not loaded, so there's no reading";
+	if (s.strength === undefined) return "Its Redstone Link is gone";
+	return s.strength ? "Powered, strength " + s.strength + " of 15" : "No power";
+}
+
+function renderSensors(list) {
+	sync($("sensors"), list, s => s.id, s => {
+		const card = make("div", "card sensor"), label = make("span", "label"), meter = make("meter"), edit = make("button", "edit", "•••");
+		label.append(make("span", "name"), make("small"));
+		meter.max = 15;
+		meter.setAttribute("aria-hidden", "true");
+		edit.type = "button";
+		edit.onclick = () => openEdit(s.id, card.querySelector(".name").textContent, "sensor");
+		card.append(label, meter, edit);
+		return card;
+	}, (card, s) => {
+		card.querySelector(".name").textContent = s.name;
+		card.querySelector("small").textContent = sensorText(s);
+		card.querySelector("meter").value = s.strength || 0;
+		card.querySelector(".edit").setAttribute("aria-label", "Change " + s.name);
+		card.classList.toggle("live", s.strength > 0);
+	});
+	$("sensorPart").hidden = !list.length;
+}
+
+function renderLow(list, stocks) {
+	const button = document.querySelector("[data-tab=stock]");
+	button.textContent = list.length ? "Stock (" + list.length + ")" : "Stock";
+	button.setAttribute("aria-label", list.length ? "Stock, " + list.length + " low" : "Stock");
+	document.title = (list.length ? "(" + list.length + ") " : "") + "Create: Off-Site";
+	// The open list marks its own items, so only point at the others.
+	sync($("low"), list.filter(l => l.stock !== $("which").value), l => l.stock + l.key, l => {
+		const row = make("button", "alert");
+		row.type = "button";
+		row.append(make("span"), make("b"));
+		row.onclick = () => { $("which").value = l.stock; $("which").onchange(); };
+		return row;
+	}, (row, l) => {
+		row.firstChild.textContent = l.name + " is low in " + stocks.find(s => s.id === l.stock).name;
+		row.lastChild.textContent = number.format(l.count) + " / " + number.format(l.min);
+	});
 }
 
 function trainText(t) {
@@ -344,11 +419,15 @@ function renderStockPicker(list) {
 	}
 }
 
+function isLow(item) {
+	return item.count < (item.min || 0);
+}
+
 function renderStock() {
 	if (!stock) return;
 	const query = $("search").value.trim().toLowerCase();
 	const items = stock.items.filter(i => i.name.toLowerCase().includes(query))
-		.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+		.sort((a, b) => isLow(b) - isLow(a) || b.count - a.count || a.name.localeCompare(b.name));
 	const cart = cartNow();
 	sync($("items"), items, i => i.key, i => {
 		const row = make("li"), button = make("button"), label = make("span");
@@ -362,7 +441,9 @@ function renderStock() {
 		const [name, ordered] = row.querySelector("span").children, line = cart.get(i.key);
 		name.textContent = i.name;
 		paintIcon(row.querySelector(".icon"), i);
-		ordered.textContent = line ? "  " + number.format(line.count) + " in order" : "";
+		ordered.textContent = [line ? number.format(line.count) + " in order" : "", isLow(i) ? "below " + number.format(i.min) : ""]
+			.filter(Boolean).map(t => "  " + t).join(",");
+		row.classList.toggle("low", isLow(i));
 		row.querySelector("b").textContent = i.endless ? "∞" : number.format(i.count);
 	});
 	$("cart").hidden = !cart.size;
@@ -424,8 +505,20 @@ function cartNow() {
 function openItem(key) {
 	const item = stock.items.find(i => i.key === key), cart = cartNow();
 	if (!item) return;
-	if (!cart.has(key) && cart.size >= MAX_LINES) return problem("An order can hold " + MAX_LINES + " different items. Send this one first.");
 	const most = item.most, amount = $("amount"), box = $("itemBox");
+	const full = !cart.has(key) && cart.size >= MAX_LINES;
+	$("orderPart").hidden = $("orderPart").disabled = full || !item.count;
+	$("noOrder").hidden = !$("orderPart").hidden;
+	$("noOrder").textContent = full ? "An order can hold " + MAX_LINES + " different items. Send this one first to order more." : "None in stock right now.";
+	$("min").value = item.min || "";
+	$("setMin").onclick = () => submitting(box, async () => {
+		if (!$("min").checkValidity()) throw new Error("Pick a whole number up to 1,000,000, or leave it empty for no warning.");
+		const min = $("min").valueAsNumber || 0;
+		await call("/api/alert", { id: $("which").value, key, min });
+		done(min ? "You'll see a warning here when " + item.name + " drops below " + number.format(min) + "." : "No more warnings for " + item.name + ".");
+		refresh();
+	});
+	wrong(box);
 	const set = n => { amount.value = Math.max(1, Math.min(most, n)); };
 	$("itemName").replaceChildren(icon(item), make("span", "", item.name));
 	$("itemStock").textContent = "Up to " + number.format(most) + ".";
@@ -516,9 +609,13 @@ $("orderBox").querySelector("form").onsubmit = event => {
 
 // Renaming and removing
 
-let editId = null;
-function openEdit(id, name) {
+let editId = null, editKind = "";
+/** Kind is "switch" or "sensor". Stock lists have none, and can't be turned into anything. */
+function openEdit(id, name, kind) {
 	editId = id;
+	editKind = kind;
+	$("convert").hidden = !kind;
+	$("convert").textContent = kind === "sensor" ? "Use as a switch instead" : "Use as a sensor instead";
 	$("newName").value = name;
 	$("remove").textContent = "Remove from phone";
 	openForm($("editBox"));
@@ -528,10 +625,17 @@ $("editBox").querySelector("form").onsubmit = event => {
 	event.preventDefault();
 	submitting($("editBox"), async () => { await call("/api/rename", { id: editId, name: $("newName").value }); edits++; await refresh(); });
 };
+$("convert").onclick = () => submitting($("editBox"), async () => {
+	await call("/api/sensor", { id: editId, sensor: editKind === "switch" });
+	edits++;
+	await refresh();
+});
 $("remove").onclick = () => {
 	if ($("remove").textContent !== "Tap again to remove") return $("remove").textContent = "Tap again to remove";
 	submitting($("editBox"), async () => { await call("/api/remove", { id: editId }); edits++; await refresh(); });
 };
+// Enter here means save the warning, not add to the order.
+$("min").onkeydown = event => { if (event.key === "Enter") { event.preventDefault(); $("setMin").click(); } };
 document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => b.closest("dialog").close());
 
 function showTab(name) {
@@ -551,7 +655,10 @@ async function refresh() {
 		$("app").hidden = false;
 		$("who").textContent = "Linked as " + state.player;
 		if (before === edits) renderSwitches(state.switches);
+		renderSensors(state.sensors);
+		$("noSwitches").hidden = state.switches.length + state.sensors.length > 0;
 		renderStockPicker(state.stocks);
+		renderLow(state.low, state.stocks);
 		renderTrains(state.trains);
 		if (tab === "stock" && state.stocks.length) {
 			const id = $("which").value, result = await call("/api/stock", { id });

@@ -18,6 +18,7 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.saveddata.SavedData;
 
 /** Everything that survives a restart. */
@@ -25,6 +26,10 @@ public class OffsiteData extends SavedData {
 	/** A stock network, by Create's network id. */
 	public record StockView(UUID id, UUID owner, String name, UUID network) {}
 
+	/** Flags an item on that stock list once there are fewer than this many. */
+	public record Alert(UUID stock, ItemStack item, int min) {}
+
+	public final List<Alert> alerts = new ArrayList<>();
 	public final List<PhoneSwitch> switches = new ArrayList<>();
 	public final List<StockView> stocks = new ArrayList<>();
 	/** Token hash to the player whose phone it is. */
@@ -53,6 +58,13 @@ public class OffsiteData extends SavedData {
 			CompoundTag s = (CompoundTag) t;
 			data.stocks.add(new StockView(s.getUUID("Id"), s.getUUID("Owner"), s.getString("Name"), s.getUUID("Network")));
 		}
+		for (Tag t : tag.getList("Alerts", Tag.TAG_COMPOUND)) {
+			CompoundTag a = (CompoundTag) t;
+			ItemStack item = ItemStack.parseOptional(registries, a.getCompound("Item"));
+			// The item's mod is gone, so there is nothing left to run out of.
+			if (!item.isEmpty())
+				data.alerts.add(new Alert(a.getUUID("Stock"), item, a.getInt("Min")));
+		}
 		for (Tag t : tag.getList("Phones", Tag.TAG_COMPOUND)) {
 			CompoundTag p = (CompoundTag) t;
 			data.phones.put(p.getString("Hash"), new GameProfile(p.getUUID("Player"), p.getString("Name")));
@@ -76,6 +88,16 @@ public class OffsiteData extends SavedData {
 			stockList.add(t);
 		}
 		tag.put("Stocks", stockList);
+
+		ListTag alertList = new ListTag();
+		for (Alert a : alerts) {
+			CompoundTag t = new CompoundTag();
+			t.putUUID("Stock", a.stock());
+			t.put("Item", a.item().save(registries));
+			t.putInt("Min", a.min());
+			alertList.add(t);
+		}
+		tag.put("Alerts", alertList);
 
 		ListTag phoneList = new ListTag();
 		phones.forEach((hash, profile) -> {

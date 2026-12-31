@@ -6,6 +6,8 @@ Control your [Create](https://modrinth.com/mod/create) factory from your real ph
 
 - **Switches:** turn anything on a Redstone Link on or off.
 - **Stock:** see and search everything in a Create stock network, with item pictures.
+- **Low-stock warnings:** set a minimum for an item, and the page flags it when you drop below.
+- **Sensors:** read the signal on a Redstone Link, such as how full a tank is.
 - **Orders:** pick items on your phone and have them packaged and sent to an address.
 - **Trains:** see where your trains are and where they are headed.
 
@@ -30,7 +32,8 @@ To get an app icon, use your browser's "Add to Home Screen".
 
 | Do this | To |
 | --- | --- |
-| Right-click a Redstone Link | Add a switch on its frequency |
+| Right-click a Redstone Link that receives | Add a switch on its frequency |
+| Right-click a Redstone Link that sends | Add a sensor that shows its signal |
 | Right-click a Stock Link or Stock Ticker | Add its network's stock list |
 | Right-click anywhere else | Get a code to link a phone |
 | Sneak and right-click | Open settings: rename, remove, unlink all phones |
@@ -44,6 +47,8 @@ Good to know:
 - If you retune a link, right-click it again and its switch moves to the new frequency.
 - If another transmitter on the same frequency is on, switching yours off won't cut the power.
 - Item pictures are drawn by your own game, so new items show a letter until you're online with your phone open to that list. They are kept in the world's `offsite_icons` folder, and drawn again after you rejoin in case you changed resource packs.
+- Any switch can be turned into a sensor, or back, from its ••• menu on the phone. It starts switched off.
+- To set a low-stock warning, tap the item in its stock list. Warnings show on the page while it is open; they are not push notifications.
 - Orders are all or nothing. If there isn't enough in stock, or the packagers are backed up, nothing is sent.
 - One order can hold 9 different items and up to 100 packages.
 - You see the trains you assembled yourself.
