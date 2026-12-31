@@ -3,6 +3,7 @@ package dev.krazyphish.offsite;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -19,6 +20,7 @@ import com.simibubi.create.content.logistics.packagerLink.LogisticallyLinkedBeha
 import com.simibubi.create.content.logistics.packagerLink.LogisticsManager;
 import com.simibubi.create.content.logistics.packagerLink.LogisticsNetwork;
 import com.simibubi.create.content.logistics.stockTicker.PackageOrderWithCrafts;
+import com.simibubi.create.content.redstone.link.IRedstoneLinkable;
 import com.simibubi.create.content.redstone.link.LinkBehaviour;
 import com.simibubi.create.content.redstone.link.RedstoneLinkNetworkHandler.Frequency;
 import com.simibubi.create.content.trains.entity.Train;
@@ -30,6 +32,7 @@ import net.createmod.catnip.data.Couple;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
@@ -119,7 +122,7 @@ public class OffsiteService {
 	public Added add(UUID owner, ServerLevel level, BlockPos pos) {
 		LinkBehaviour link = BlockEntityBehaviour.get(level, pos, LinkBehaviour.TYPE);
 		if (link != null)
-			return addSwitch(owner, level, pos, link.getNetworkKey());
+			return addSwitch(owner, level, pos, link);
 
 		LogisticallyLinkedBehaviour stock = BlockEntityBehaviour.get(level, pos, LogisticallyLinkedBehaviour.TYPE);
 		if (stock == null)
@@ -135,7 +138,8 @@ public class OffsiteService {
 		return new Added(AddResult.STOCK, name);
 	}
 
-	private Added addSwitch(UUID owner, ServerLevel level, BlockPos pos, Couple<Frequency> key) {
+	private Added addSwitch(UUID owner, ServerLevel level, BlockPos pos, LinkBehaviour link) {
+		Couple<Frequency> key = link.getNetworkKey();
 		ItemStack first = key.getFirst().getStack();
 		ItemStack second = key.getSecond().getStack();
 		// Every untuned link shares this channel, so a switch on it would trip all of them.
@@ -143,21 +147,20 @@ public class OffsiteService {
 			return new Added(AddResult.NO_FREQUENCY, "");
 
 		GlobalPos where = GlobalPos.of(level.dimension(), pos);
-		Optional<PhoneSwitch> existing = switches(owner).filter(s -> s.pos.equals(where)).findFirst();
+		UUID mark = mark(link);
+		Optional<PhoneSwitch> existing = switches(owner).filter(s -> mark.equals(s.link())).findFirst()
+			.or(() -> switches(owner).filter(s -> s.pos().equals(where)).findFirst());
 		if (existing.isPresent()) {
 			PhoneSwitch old = existing.get();
-			if (old.getNetworkKey().equals(key))
-				return new Added(AddResult.ALREADY_ADDED, old.name());
-			Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, old);
-			old.setKey(key);
-			Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, old);
-			data.setDirty();
-			return new Added(AddResult.RETUNED, old.name());
+			boolean retuned = !old.getNetworkKey().equals(key);
+			old.setLink(mark);
+			move(old, where, key);
+			return new Added(retuned ? AddResult.RETUNED : AddResult.ALREADY_ADDED, old.name());
 		}
 
 		String name = freeName(owner, Stream.of(first, second).filter(s -> !s.isEmpty())
 			.map(s -> s.getHoverName().getString()).collect(Collectors.joining(" + ")));
-		PhoneSwitch added = new PhoneSwitch(UUID.randomUUID(), owner, name, where, key, false);
+		PhoneSwitch added = new PhoneSwitch(UUID.randomUUID(), owner, name, where, mark, key, false);
 		data.switches.add(added);
 		data.setDirty();
 		Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, added);
@@ -207,7 +210,7 @@ public class OffsiteService {
 			data.switches.remove(removed);
 			data.setDirty();
 			removed.markRemoved();
-			ServerLevel level = server.getLevel(removed.pos.dimension());
+			ServerLevel level = server.getLevel(removed.pos().dimension());
 			if (level != null)
 				Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, removed);
 			return true;
@@ -243,9 +246,76 @@ public class OffsiteService {
 
 	// Switches
 
+	private static final String MARK = "OffsiteLink";
+
+	/**
+	 * Ships and contraptions pick blocks up and put them down somewhere else, but their saved data goes along.
+	 * An id in there lets us recognise the link wherever it ends up.
+	 */
+	private static UUID mark(LinkBehaviour link) {
+		CompoundTag saved = link.blockEntity.getPersistentData();
+		if (!saved.hasUUID(MARK)) {
+			saved.putUUID(MARK, UUID.randomUUID());
+			link.blockEntity.setChanged();
+		}
+		return saved.getUUID(MARK);
+	}
+
+	private static boolean isMarked(LinkBehaviour link, UUID mark) {
+		CompoundTag saved = link.blockEntity.getPersistentData();
+		return saved.hasUUID(MARK) && saved.getUUID(MARK).equals(mark);
+	}
+
+	/** Moves every switch to where its link is now. Links that aren't loaded keep the switch where it was. */
+	public void followLinks() {
+		for (PhoneSwitch s : data.switches) {
+			LinkBehaviour here = linkAt(s.pos());
+			if (s.link() == null) {
+				// Saved by an older version. Take on the link if it is still there.
+				if (here != null && here.getNetworkKey().equals(s.getNetworkKey())) {
+					s.setLink(mark(here));
+					data.setDirty();
+				}
+				continue;
+			}
+			if (here != null && isMarked(here, s.link()))
+				continue;
+			GlobalPos found = findLink(s);
+			if (found != null)
+				move(s, found, s.getNetworkKey());
+		}
+	}
+
+	private LinkBehaviour linkAt(GlobalPos pos) {
+		ServerLevel level = server.getLevel(pos.dimension());
+		return level == null || !level.isLoaded(pos.pos()) ? null
+			: BlockEntityBehaviour.get(level, pos.pos(), LinkBehaviour.TYPE);
+	}
+
+	private GlobalPos findLink(PhoneSwitch s) {
+		for (ServerLevel level : server.getAllLevels())
+			for (IRedstoneLinkable other : Create.REDSTONE_LINK_NETWORK_HANDLER.networksIn(level)
+				.getOrDefault(s.getNetworkKey(), Set.of()))
+				if (other instanceof LinkBehaviour link && isMarked(link, s.link()) && link.isAlive())
+					return GlobalPos.of(level.dimension(), link.getPos());
+		return null;
+	}
+
+	private void move(PhoneSwitch s, GlobalPos pos, Couple<Frequency> key) {
+		if (s.pos().equals(pos) && s.getNetworkKey().equals(key))
+			return;
+		// Leaving first cuts the power to whatever was only in reach of the old spot.
+		ServerLevel from = server.getLevel(s.pos().dimension());
+		if (from != null)
+			Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(from, s);
+		s.retarget(pos, key);
+		Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(server.getLevel(pos.dimension()), s);
+		data.setDirty();
+	}
+
 	void attachSwitches(ServerLevel level) {
 		for (PhoneSwitch s : data.switches)
-			if (s.pos.dimension().equals(level.dimension()))
+			if (s.pos().dimension().equals(level.dimension()))
 				Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, s);
 	}
 
@@ -254,10 +324,11 @@ public class OffsiteService {
 		Optional<PhoneSwitch> found = findSwitch(owner, id);
 		if (found.isEmpty())
 			return false;
+		followLinks();
 		PhoneSwitch target = found.get();
 		target.setOn(on);
 		data.setDirty();
-		ServerLevel level = server.getLevel(target.pos.dimension());
+		ServerLevel level = server.getLevel(target.pos().dimension());
 		if (level != null)
 			Create.REDSTONE_LINK_NETWORK_HANDLER.updateNetworkOf(level, target);
 		return true;
@@ -268,12 +339,12 @@ public class OffsiteService {
 	public JsonObject state(GameProfile player) {
 		JsonArray switches = new JsonArray();
 		switches(player.getId()).forEach(s -> {
-			ServerLevel level = server.getLevel(s.pos.dimension());
+			ServerLevel level = server.getLevel(s.pos().dimension());
 			JsonObject json = new JsonObject();
 			json.addProperty("id", s.id.toString());
 			json.addProperty("name", s.name());
 			json.addProperty("on", s.isOn());
-			json.addProperty("loaded", level != null && level.isLoaded(s.pos.pos()));
+			json.addProperty("loaded", level != null && level.isLoaded(s.pos().pos()));
 			switches.add(json);
 		});
 		JsonArray stocks = new JsonArray();

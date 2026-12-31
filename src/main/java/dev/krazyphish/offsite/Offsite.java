@@ -15,6 +15,7 @@ import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.registries.DeferredItem;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
@@ -25,6 +26,7 @@ import net.minecraft.world.item.Item;
 @Mod(Offsite.ID)
 public class Offsite {
 	public static final String ID = "offsite";
+	private static final int FOLLOW_INTERVAL = 10;
 	public static final Logger LOGGER = LogUtils.getLogger();
 
 	public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(ID);
@@ -63,6 +65,12 @@ public class Offsite {
 		service = new OffsiteService(event.getServer());
 		event.getServer().getAllLevels().forEach(service::attachSwitches);
 		web = WebServer.start(service, OffsiteConfig.PORT.get(), OffsiteConfig.LOCAL_NETWORK_ONLY.get());
+	}
+
+	@SubscribeEvent
+	public void onTick(ServerTickEvent.Post event) {
+		if (service != null && event.getServer().getTickCount() % FOLLOW_INTERVAL == 0)
+			service.followLinks();
 	}
 
 	/** Some mods open dimensions after startup. Create prepares its link network in the same event, so go after it. */

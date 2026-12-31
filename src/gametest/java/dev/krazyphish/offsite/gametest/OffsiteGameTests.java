@@ -33,6 +33,7 @@ import dev.krazyphish.offsite.Offsite;
 import dev.krazyphish.offsite.OffsiteConfig;
 import dev.krazyphish.offsite.OffsiteData;
 import dev.krazyphish.offsite.OffsiteService;
+import dev.krazyphish.offsite.PhoneSwitch;
 import dev.krazyphish.offsite.OffsiteNetwork;
 import dev.krazyphish.offsite.OffsiteService.AddResult;
 import dev.krazyphish.offsite.OffsiteService.Added;
@@ -366,6 +367,35 @@ public class OffsiteGameTests {
 				powered(t, OTHER, false);
 				same(t, 1, Offsite.service().entries(owner).size(), "still one switch");
 			})
+			.thenSucceed();
+	}
+
+	/** Ships move a link by saving the block, removing it, and loading that data at the new spot. */
+	@GameTest(template = "empty")
+	public static void switchFollowsAMovedLink(GameTestHelper t) {
+		UUID owner = UUID.randomUUID();
+		receiver(t, LINK, Items.SADDLE, Items.STICK);
+		t.startSequence().thenIdle(12)
+			.thenExecute(() -> {
+				add(t, owner, LINK);
+				var registries = t.getLevel().registryAccess();
+				var state = t.getBlockState(LINK);
+				CompoundTag saved = t.getBlockEntity(LINK).saveWithFullMetadata(registries);
+				t.setBlock(LINK, Blocks.AIR);
+				t.setBlock(OTHER.below(), Blocks.STONE);
+				t.setBlock(OTHER, state);
+				t.getBlockEntity(OTHER).loadWithComponents(saved, registries);
+			})
+			.thenIdle(15)
+			.thenExecute(() -> {
+				PhoneSwitch moved = OffsiteData.get(t.getLevel().getServer()).switches.stream()
+					.filter(s -> s.owner.equals(owner)).findFirst().orElseThrow();
+				same(t, t.absolutePos(OTHER), moved.pos().pos(), "switch position");
+				same(t, new Added(AddResult.ALREADY_ADDED, "Saddle + Stick"), add(t, owner, OTHER), "still the same switch");
+				Offsite.service().setSwitch(owner, moved.id, true);
+			})
+			.thenIdle(5)
+			.thenExecute(() -> powered(t, OTHER, true))
 			.thenSucceed();
 	}
 

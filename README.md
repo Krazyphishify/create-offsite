@@ -40,6 +40,7 @@ You can also rename and remove things on the phone.
 Good to know:
 
 - A switch works like an invisible Redstone Link transmitter where the original link stands, with the same range. It keeps working if you break that link.
+- If a Create: Aeronautics ship or a contraption carries the link somewhere else, the switch goes with it.
 - If you retune a link, right-click it again and its switch moves to the new frequency.
 - If another transmitter on the same frequency is on, switching yours off won't cut the power.
 - Orders are all or nothing. If there isn't enough in stock, or the packagers are backed up, nothing is sent.

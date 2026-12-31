@@ -14,22 +14,25 @@ import net.minecraft.world.item.ItemStack;
 
 /**
  * An invisible Redstone Link transmitter, sitting where the link it was copied from stands.
- * It reaches as far as a real link there would.
+ * It reaches as far as a real link there would, and moves along when that link does.
  */
 public class PhoneSwitch implements IRedstoneLinkable {
 	public final UUID id;
 	public final UUID owner;
 	private String name;
-	public final GlobalPos pos;
+	private GlobalPos pos;
+	/** The mark on the link we follow. Null for switches saved before links were marked. */
+	private UUID link;
 	private Couple<Frequency> key;
 	private boolean on;
 	private boolean removed;
 
-	public PhoneSwitch(UUID id, UUID owner, String name, GlobalPos pos, Couple<Frequency> key, boolean on) {
+	public PhoneSwitch(UUID id, UUID owner, String name, GlobalPos pos, UUID link, Couple<Frequency> key, boolean on) {
 		this.id = id;
 		this.owner = owner;
 		this.name = name;
 		this.pos = pos;
+		this.link = link;
 		this.key = key;
 		this.on = on;
 	}
@@ -42,8 +45,21 @@ public class PhoneSwitch implements IRedstoneLinkable {
 		this.name = name;
 	}
 
-	/** Only while detached from Create's link network, which files links by frequency. */
-	void setKey(Couple<Frequency> key) {
+	public GlobalPos pos() {
+		return pos;
+	}
+
+	UUID link() {
+		return link;
+	}
+
+	void setLink(UUID link) {
+		this.link = link;
+	}
+
+	/** Only while detached from Create's link network, which files links by level and frequency. */
+	void retarget(GlobalPos pos, Couple<Frequency> key) {
+		this.pos = pos;
 		this.key = key;
 	}
 
@@ -93,6 +109,8 @@ public class PhoneSwitch implements IRedstoneLinkable {
 		tag.putUUID("Owner", owner);
 		tag.putString("Name", name);
 		tag.put("Pos", OffsiteData.savePos(pos));
+		if (link != null)
+			tag.putUUID("Link", link);
 		tag.put("First", key.getFirst().getStack().saveOptional(registries));
 		tag.put("Second", key.getSecond().getStack().saveOptional(registries));
 		tag.putBoolean("On", on);
@@ -108,7 +126,7 @@ public class PhoneSwitch implements IRedstoneLinkable {
 		if (firstStack.isEmpty() != first.isEmpty() || secondStack.isEmpty() != second.isEmpty())
 			return null;
 		return new PhoneSwitch(tag.getUUID("Id"), tag.getUUID("Owner"), tag.getString("Name"),
-			OffsiteData.loadPos(tag.getCompound("Pos")),
+			OffsiteData.loadPos(tag.getCompound("Pos")), tag.hasUUID("Link") ? tag.getUUID("Link") : null,
 			Couple.create(Frequency.of(firstStack), Frequency.of(secondStack)), tag.getBoolean("On"));
 	}
 }
