@@ -1,0 +1,12 @@
+{
+	"type": "minecraft:crafting_shaped",
+	"category": "equipment",
+	"pattern": [" T ", "BEB", " C "],
+	"key": {
+		"T": { "item": "create:transmitter" },
+		"B": { "tag": "c:ingots/brass" },
+		"E": { "item": "create:electron_tube" },
+		"C": { "item": "create:cogwheel" }
+	},
+	"result": { "id": "offsite:offsite_link", "count": 1 }
+}

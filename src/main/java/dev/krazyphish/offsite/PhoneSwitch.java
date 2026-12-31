@@ -19,9 +19,9 @@ import net.minecraft.world.item.ItemStack;
 public class PhoneSwitch implements IRedstoneLinkable {
 	public final UUID id;
 	public final UUID owner;
-	public final String name;
+	private String name;
 	public final GlobalPos pos;
-	private final Couple<Frequency> key;
+	private Couple<Frequency> key;
 	private boolean on;
 	private boolean removed;
 
@@ -32,6 +32,19 @@ public class PhoneSwitch implements IRedstoneLinkable {
 		this.pos = pos;
 		this.key = key;
 		this.on = on;
+	}
+
+	public String name() {
+		return name;
+	}
+
+	void rename(String name) {
+		this.name = name;
+	}
+
+	/** Only while detached from Create's link network, which files links by frequency. */
+	void setKey(Couple<Frequency> key) {
+		this.key = key;
 	}
 
 	public boolean isOn() {

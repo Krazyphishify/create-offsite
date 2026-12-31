@@ -5,29 +5,47 @@ import org.slf4j.Logger;
 import com.mojang.logging.LogUtils;
 
 import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.IEventBus;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.registries.DeferredItem;
+import net.neoforged.neoforge.registries.DeferredRegister;
 
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.CreativeModeTabs;
+import net.minecraft.world.item.Item;
 
 @Mod(Offsite.ID)
 public class Offsite {
 	public static final String ID = "offsite";
 	public static final Logger LOGGER = LogUtils.getLogger();
 
+	public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(ID);
+	public static final DeferredItem<OffsiteLinkItem> LINK_ITEM = ITEMS.registerItem("offsite_link", OffsiteLinkItem::new,
+		new Item.Properties().stacksTo(1));
+
 	private static OffsiteService service;
 	private static WebServer web;
 
-	public Offsite(ModContainer container) {
+	public Offsite(IEventBus modBus, ModContainer container) {
 		container.registerConfig(ModConfig.Type.COMMON, OffsiteConfig.SPEC);
+		ITEMS.register(modBus);
+		modBus.addListener(OffsiteNetwork::register);
+		modBus.addListener(Offsite::fillCreativeTab);
 		NeoForge.EVENT_BUS.register(this);
+		NeoForge.EVENT_BUS.addListener(EventPriority.HIGH, OffsiteLinkItem::onRightClickBlock);
+	}
+
+	private static void fillCreativeTab(BuildCreativeModeTabContentsEvent event) {
+		if (event.getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES)
+			event.accept(LINK_ITEM);
 	}
 
 	/** Null while no world is running. */
@@ -38,11 +56,6 @@ public class Offsite {
 	/** Null when the web server is off or could not start. */
 	public static WebServer web() {
 		return web;
-	}
-
-	@SubscribeEvent
-	public void onCommands(RegisterCommandsEvent event) {
-		OffsiteCommands.register(event.getDispatcher());
 	}
 
 	@SubscribeEvent

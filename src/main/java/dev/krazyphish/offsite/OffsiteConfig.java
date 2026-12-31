@@ -16,8 +16,8 @@ public class OffsiteConfig {
 		.define("localNetworkOnly", true);
 
 	public static final ModConfigSpec.BooleanValue OPERATORS_ONLY = BUILDER
-		.comment("Only operators can link a phone or use one that is already linked.")
-		.define("operatorsOnly", true);
+		.comment("Only operators can use the Off-Site Link item, or a phone linked with it.")
+		.define("operatorsOnly", false);
 
 	public static final ModConfigSpec SPEC = BUILDER.build();
 }

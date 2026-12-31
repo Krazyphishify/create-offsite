@@ -1,9 +1,13 @@
 # Create: Off-Site
 
-Control your [Create](https://modrinth.com/mod/create) factory from your real phone. Off-Site is a server-side NeoForge mod that serves a small web page, so there is no app to install.
+Control your [Create](https://modrinth.com/mod/create) factory from your real phone. Off-Site adds one item, the **Off-Site Link**, and serves a small web page from your Minecraft server, so there is no app to install.
+
+![The Off-Site Link in hand](docs/in-hand.png)
 
 - **Switches:** turn anything on a Redstone Link on or off.
 - **Stock:** see and search everything in a Create stock network.
+- **Orders:** pick items on your phone and have them packaged and sent to an address.
+- **Trains:** see where your trains are and where they are headed.
 
 Early version: it has automated tests, but little real-world play yet. Back up your world first.
 
@@ -11,37 +15,36 @@ Early version: it has automated tests, but little real-world play yet. Back up y
 
 - Minecraft 1.21.1, NeoForge 21.1.219 or newer
 - Create 6.0.10 or newer (6.0.x)
-- Only the server needs the mod. It also works in singleplayer.
+- **Both the server and every player need the mod.** It also works in singleplayer.
 
 ## Setup
 
-1. Put the jar in the server's `mods` folder and start the server.
+1. Put the jar in the `mods` folder of the server and of each player, and start the server.
 2. Make sure your phone can reach port `25590` on the server. If the server runs in Docker, that port has to be published.
-3. In game, as an operator, run `/offsite link`.
-4. On your phone, open `http://<server address>:25590` and enter the code.
+3. Craft an Off-Site Link: a transmitter on top, brass ingots either side of an electron tube in the middle row, and a cogwheel below.
+4. Right-click with it. On your phone, open `http://<server address>:25590` and enter the code it shows.
 
 To get an app icon, use your browser's "Add to Home Screen".
 
-## Adding things
+## Using the Off-Site Link
 
-Look at a block and run `/offsite add <name>`:
-
-| Look at | You get |
+| Do this | To |
 | --- | --- |
-| Redstone Link | A switch on that link's frequency |
-| Stock Link or Stock Ticker | A stock list of its network |
+| Right-click a Redstone Link | Add a switch on its frequency |
+| Right-click a Stock Link or Stock Ticker | Add its network's stock list |
+| Right-click anywhere else | Get a code to link a phone |
+| Sneak and right-click | Open settings: rename, remove, unlink all phones |
 
-| Command | What it does |
-| --- | --- |
-| `/offsite list` | Shows what's on your phone |
-| `/offsite remove <name>` | Takes something off it |
-| `/offsite unlink` | Logs out all your phones |
+You can also rename and remove things on the phone.
 
 Good to know:
 
 - A switch works like an invisible Redstone Link transmitter where the original link stands, with the same range. It keeps working if you break that link.
-- It keeps the frequency the link had when you added it. If you retune the link, remove the switch and add it again.
+- If you retune a link, right-click it again and its switch moves to the new frequency.
 - If another transmitter on the same frequency is on, switching yours off won't cut the power.
+- Orders are all or nothing. If there isn't enough in stock, or the packagers are backed up, nothing is sent.
+- One order can hold 9 different items and up to 100 packages.
+- You see the trains you assembled yourself.
 - Machines in unloaded chunks don't run, and their stock can't be counted. Use a chunk loader for anything you want to reach while nobody is nearby.
 
 ## Settings
@@ -52,7 +55,7 @@ In `config/offsite-common.toml`:
 | --- | --- | --- |
 | `port` | `25590` | Port for the page. Restart to apply. |
 | `localNetworkOnly` | `true` | Refuses connections from outside private address ranges |
-| `operatorsOnly` | `true` | Only operators can link or use a phone |
+| `operatorsOnly` | `false` | Only operators can use the item or a linked phone |
 
 ## Security
 

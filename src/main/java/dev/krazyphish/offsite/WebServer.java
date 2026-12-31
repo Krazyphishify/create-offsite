@@ -2,10 +2,14 @@ package dev.krazyphish.offsite;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -13,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
@@ -20,6 +25,8 @@ import com.google.gson.JsonParser;
 import com.mojang.authlib.GameProfile;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+
+import dev.krazyphish.offsite.OffsiteService.OrderLine;
 
 /** Serves the phone page and its API. Requests arrive on their own threads and hop to the server thread for game state. */
 public class WebServer {
@@ -108,7 +115,7 @@ public class WebServer {
 				throw new HttpError(429, "Too many wrong codes. Wait a minute and try again.");
 			String token = onServer(() -> service.linkPhone(code));
 			if (token == null)
-				throw new HttpError(403, "That code is wrong or has expired. Run /offsite link for a new one.");
+				throw new HttpError(403, "That code is wrong or has expired. Right-click with an Off-Site Link for a new one.");
 			JsonObject json = new JsonObject();
 			json.addProperty("token", token);
 			return json;
@@ -142,6 +149,40 @@ public class WebServer {
 					throw new HttpError(404, "That switch is gone");
 				return new JsonObject();
 			}
+			case "/api/rename" -> {
+				JsonObject body = body(exchange);
+				UUID id = uuid(body, "id");
+				String name = string(body, "name");
+				switch (onServer(() -> service.rename(player.getId(), id, name))) {
+					case OK -> {}
+					case GONE -> throw new HttpError(404, "That's already gone");
+					case BAD_NAME -> throw new HttpError(400, "Names need 1 to " + OffsiteService.MAX_NAME_LENGTH + " characters");
+					case NAME_TAKEN -> throw new HttpError(409, "You already use that name");
+				}
+				return new JsonObject();
+			}
+			case "/api/remove" -> {
+				UUID id = uuid(body(exchange), "id");
+				if (!onServer(() -> service.remove(player.getId(), id)))
+					throw new HttpError(404, "That's already gone");
+				return new JsonObject();
+			}
+			case "/api/order" -> {
+				JsonObject body = body(exchange);
+				UUID id = uuid(body, "id");
+				String address = string(body, "address");
+				List<OrderLine> lines = orderLines(body);
+				switch (onServer(() -> service.order(player.getId(), id, lines, address))) {
+					case SENT -> {}
+					case GONE -> throw new HttpError(404, "That stock list is gone");
+					case LOCKED -> throw new HttpError(403, "Its owner has locked this stock network");
+					case BAD_ORDER -> throw new HttpError(400, "That order isn't valid");
+					case TOO_BIG -> throw new HttpError(400, "That's more than 100 packages. Split it into smaller orders.");
+					case NOT_ENOUGH -> throw new HttpError(409, "There isn't enough in stock any more. Nothing was sent.");
+					case BUSY -> throw new HttpError(409, "The packagers are backed up. Nothing was sent. Try again soon.");
+				}
+				return new JsonObject();
+			}
 			case "/api/unlink" -> {
 				body(exchange);
 				onServer(() -> {
@@ -155,9 +196,12 @@ public class WebServer {
 	}
 
 	private <T> T onServer(Supplier<T> task) throws HttpError {
+		CompletableFuture<T> result = service.server.submit(task);
 		try {
-			return service.server.submit(task).get(GAME_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+			return result.get(GAME_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 		} catch (TimeoutException e) {
+			// Or a lagging server would act on this after the phone was told it failed.
+			result.cancel(false);
 			throw new HttpError(503, "The server is too busy to answer");
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
@@ -193,6 +237,22 @@ public class WebServer {
 		if (value == null || !value.isJsonPrimitive())
 			throw new HttpError(400, "Missing \"" + key + "\"");
 		return value.getAsString();
+	}
+
+	private static List<OrderLine> orderLines(JsonObject body) throws HttpError {
+		if (!(body.get("items") instanceof JsonArray items))
+			throw new HttpError(400, "Missing \"items\"");
+		List<OrderLine> lines = new ArrayList<>();
+		for (JsonElement item : items) {
+			if (!(item instanceof JsonObject line))
+				throw new HttpError(400, "Each item must be an object");
+			try {
+				lines.add(new OrderLine(string(line, "key"), new BigDecimal(string(line, "count")).intValueExact()));
+			} catch (ArithmeticException | NumberFormatException e) {
+				throw new HttpError(400, "\"count\" must be a whole number");
+			}
+		}
+		return lines;
 	}
 
 	private static UUID uuid(JsonObject body, String key) throws HttpError {

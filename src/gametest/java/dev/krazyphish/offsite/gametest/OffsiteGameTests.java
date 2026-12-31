@@ -4,6 +4,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -12,17 +14,31 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.authlib.GameProfile;
 import com.simibubi.create.AllBlocks;
+import com.simibubi.create.AllItems;
 import com.simibubi.create.Create;
+import com.simibubi.create.content.logistics.BigItemStack;
+import com.simibubi.create.content.logistics.box.PackageItem;
+import com.simibubi.create.content.logistics.packager.PackagerBlockEntity;
 import com.simibubi.create.content.logistics.packagerLink.LogisticallyLinkedBehaviour;
 import com.simibubi.create.content.logistics.packagerLink.LogisticsNetwork;
 import com.simibubi.create.content.redstone.link.LinkBehaviour;
 import com.simibubi.create.content.redstone.link.RedstoneLinkBlock;
+import com.simibubi.create.content.trains.entity.Train;
+import com.simibubi.create.content.trains.entity.TrainIconType;
+import com.simibubi.create.content.trains.station.GlobalStation;
 import com.simibubi.create.foundation.blockEntity.behaviour.BlockEntityBehaviour;
+import com.simibubi.create.foundation.blockEntity.behaviour.filtering.FilteringBehaviour;
 
 import dev.krazyphish.offsite.Offsite;
+import dev.krazyphish.offsite.OffsiteConfig;
 import dev.krazyphish.offsite.OffsiteData;
 import dev.krazyphish.offsite.OffsiteService;
+import dev.krazyphish.offsite.OffsiteNetwork;
 import dev.krazyphish.offsite.OffsiteService.AddResult;
+import dev.krazyphish.offsite.OffsiteService.Added;
+import dev.krazyphish.offsite.OffsiteService.OrderLine;
+import dev.krazyphish.offsite.OffsiteService.OrderResult;
+import dev.krazyphish.offsite.OffsiteService.RenameResult;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
@@ -30,12 +46,18 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.players.ServerOpListEntry;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.CraftingInput;
+import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BarrelBlockEntity;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.common.util.FakePlayerFactory;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -59,8 +81,8 @@ public class OffsiteGameTests {
 		});
 	}
 
-	private static AddResult add(GameTestHelper t, UUID owner, BlockPos pos, String name) {
-		return Offsite.service().add(owner, t.getLevel(), t.absolutePos(pos), name);
+	private static Added add(GameTestHelper t, UUID owner, BlockPos pos) {
+		return Offsite.service().add(owner, t.getLevel(), t.absolutePos(pos));
 	}
 
 	private static JsonObject state(UUID owner) {
@@ -86,7 +108,7 @@ public class OffsiteGameTests {
 		receiver(t, OTHER, Items.STICK, Items.DIAMOND);
 		t.startSequence().thenIdle(12)
 			.thenExecute(() -> {
-				same(t, AddResult.SWITCH, add(t, owner, LINK, "Gate"), "add");
+				same(t, new Added(AddResult.SWITCH, "Diamond + Stick"), add(t, owner, LINK), "add");
 				t.assertTrue(Offsite.service().setSwitch(owner, firstId(owner, "switches"), true), "switch exists");
 			})
 			.thenIdle(5)
@@ -109,7 +131,7 @@ public class OffsiteGameTests {
 		receiver(t, LINK, Items.EMERALD, Items.STICK);
 		t.startSequence().thenIdle(12)
 			.thenExecute(() -> {
-				add(t, owner, LINK, "Gate");
+				add(t, owner, LINK);
 				Offsite.service().setSwitch(owner, firstId(owner, "switches"), true);
 				receiver(t, OTHER, Items.EMERALD, Items.STICK);
 			})
@@ -124,14 +146,14 @@ public class OffsiteGameTests {
 		receiver(t, LINK, Items.GOLD_INGOT, Items.STICK);
 		t.startSequence().thenIdle(12)
 			.thenExecute(() -> {
-				add(t, owner, LINK, "Gate");
+				add(t, owner, LINK);
 				Offsite.service().setSwitch(owner, firstId(owner, "switches"), true);
 			})
 			.thenIdle(5)
 			.thenExecute(() -> {
 				powered(t, LINK, true);
-				t.assertFalse(Offsite.service().remove(owner, "Gat"), "wrong name removes nothing");
-				t.assertTrue(Offsite.service().remove(owner, "gate"), "removed, whatever the case");
+				t.assertFalse(Offsite.service().remove(owner, UUID.randomUUID()), "wrong id removes nothing");
+				t.assertTrue(Offsite.service().remove(owner, firstId(owner, "switches")), "removed");
 				same(t, 0, state(owner).getAsJsonArray("switches").size(), "switches left");
 			})
 			.thenIdle(5)
@@ -146,13 +168,14 @@ public class OffsiteGameTests {
 		receiver(t, LINK, Items.IRON_INGOT, Items.STICK);
 		t.startSequence().thenIdle(12)
 			.thenExecute(() -> {
-				add(t, owner, LINK, "Gate");
+				add(t, owner, LINK);
 				UUID id = firstId(owner, "switches");
 				t.assertFalse(Offsite.service().setSwitch(stranger, id, true), "stranger refused");
-				t.assertFalse(Offsite.service().remove(stranger, "Gate"), "stranger can't remove");
+				t.assertFalse(Offsite.service().remove(stranger, id), "stranger can't remove");
+				same(t, RenameResult.GONE, Offsite.service().rename(stranger, id, "Mine"), "stranger can't rename");
 				same(t, 0, state(stranger).getAsJsonArray("switches").size(), "stranger sees");
 				t.assertFalse(state(owner).getAsJsonArray("switches").get(0).getAsJsonObject().get("on").getAsBoolean(), "still off");
-				same(t, AddResult.SWITCH, add(t, stranger, LINK, "Gate"), "names are per player");
+				same(t, "Iron Ingot + Stick", add(t, stranger, LINK).name(), "names are per player");
 			})
 			.thenIdle(5)
 			.thenExecute(() -> powered(t, LINK, false))
@@ -166,13 +189,12 @@ public class OffsiteGameTests {
 		receiver(t, OTHER, Items.AIR, Items.AIR);
 		t.startSequence().thenIdle(12)
 			.thenExecute(() -> {
-				same(t, AddResult.NOTHING_THERE, add(t, owner, LINK.below(), "Stone"), "stone");
-				same(t, AddResult.NO_FREQUENCY, add(t, owner, OTHER, "Untuned"), "untuned");
-				same(t, AddResult.BAD_NAME, add(t, owner, LINK, "  "), "blank");
-				same(t, AddResult.BAD_NAME, add(t, owner, LINK, "x".repeat(33)), "33 letters");
-				same(t, 0L, Offsite.service().names(owner).count(), "nothing saved");
-				same(t, AddResult.SWITCH, add(t, owner, LINK, "x".repeat(32)), "32 letters");
-				same(t, AddResult.NAME_TAKEN, add(t, owner, LINK, "X".repeat(32)), "same name again");
+				same(t, new Added(AddResult.NOTHING_THERE, ""), add(t, owner, LINK.below()), "stone");
+				same(t, new Added(AddResult.NO_FREQUENCY, ""), add(t, owner, OTHER), "untuned");
+				same(t, 0, Offsite.service().entries(owner).size(), "nothing saved");
+				same(t, new Added(AddResult.SWITCH, "Coal + Stick"), add(t, owner, LINK), "good one");
+				same(t, new Added(AddResult.ALREADY_ADDED, "Coal + Stick"), add(t, owner, LINK), "same one again");
+				same(t, 1, Offsite.service().entries(owner).size(), "saved once");
 			})
 			.thenSucceed();
 	}
@@ -185,8 +207,8 @@ public class OffsiteGameTests {
 		receiver(t, OTHER, Items.AIR, Items.LAPIS_LAZULI);
 		t.startSequence().thenIdle(12)
 			.thenExecute(() -> {
-				same(t, AddResult.SWITCH, add(t, owner, LINK, "First only"), "first slot only");
-				same(t, AddResult.SWITCH, add(t, owner, OTHER, "Second only"), "second slot only");
+				same(t, new Added(AddResult.SWITCH, "Lapis Lazuli"), add(t, owner, LINK), "first slot only");
+				same(t, new Added(AddResult.SWITCH, "Lapis Lazuli 2"), add(t, owner, OTHER), "second slot only");
 				Offsite.service().setSwitch(owner, firstId(owner, "switches"), true);
 			})
 			.thenIdle(5)
@@ -203,7 +225,7 @@ public class OffsiteGameTests {
 		receiver(t, LINK, Items.QUARTZ, Items.STICK);
 		t.startSequence().thenIdle(12)
 			.thenExecute(() -> {
-				add(t, owner, LINK, "Gate");
+				add(t, owner, LINK);
 				Offsite.service().setSwitch(owner, firstId(owner, "switches"), true);
 				OffsiteService service = Offsite.service();
 				String token = service.linkPhone(service.pairing.issue(new GameProfile(owner, "Tester")));
@@ -223,7 +245,7 @@ public class OffsiteGameTests {
 				OffsiteData loaded = load(saved, t);
 				var back = loaded.switches.stream().filter(s -> s.owner.equals(owner)).toList();
 				same(t, 1, back.size(), "the unreadable switch is left out");
-				same(t, "Gate", back.get(0).name, "name");
+				same(t, "Quartz + Stick", back.get(0).name().replace("Nether ", ""), "name");
 				same(t, 15, back.get(0).getTransmittedStrength(), "still on");
 				same(t, t.absolutePos(LINK), back.get(0).getLocation(), "position");
 				same(t, BlockEntityBehaviour.get(t.getLevel(), t.absolutePos(LINK), LinkBehaviour.TYPE).getNetworkKey(),
@@ -270,7 +292,7 @@ public class OffsiteGameTests {
 		warehouse(t);
 		t.startSequence().thenIdle(30)
 			.thenExecute(() -> {
-				same(t, AddResult.STOCK, add(t, owner, STOCK_LINK, "Main"), "add");
+				same(t, new Added(AddResult.STOCK, "Stock"), add(t, owner, STOCK_LINK), "add");
 				JsonObject stock = Offsite.service().stock(owner, firstId(owner, "stocks"));
 				same(t, "ok", stock.get("status").getAsString(), "status");
 				same(t, 70, count(stock, "Diamond"), "diamonds");
@@ -290,13 +312,236 @@ public class OffsiteGameTests {
 				JsonObject locked = Offsite.service().stock(owner, firstId(owner, "stocks"));
 				same(t, "locked", locked.get("status").getAsString(), "someone else's lock");
 				same(t, 0, locked.getAsJsonArray("items").size(), "locked items");
-				same(t, AddResult.LOCKED, add(t, owner, STOCK_LINK, "Again"), "adding a locked network");
+				same(t, AddResult.LOCKED, add(t, UUID.randomUUID(), STOCK_LINK).result(), "adding a locked network");
 				t.destroyBlock(STOCK_LINK);
 			})
 			.thenIdle(5)
 			.thenExecute(() -> same(t, "missing",
 				Offsite.service().stock(owner, firstId(owner, "stocks")).get("status").getAsString(), "after breaking it"))
 			.thenSucceed();
+	}
+
+	@GameTest(template = "empty")
+	public static void renaming(GameTestHelper t) {
+		UUID owner = UUID.randomUUID();
+		receiver(t, LINK, Items.REDSTONE, Items.STICK);
+		receiver(t, OTHER, Items.REDSTONE, Items.STICK);
+		t.startSequence().thenIdle(12)
+			.thenExecute(() -> {
+				OffsiteService service = Offsite.service();
+				same(t, "Redstone Dust + Stick", add(t, owner, LINK).name(), "first");
+				same(t, "Redstone Dust + Stick 2", add(t, owner, OTHER).name(), "same frequency, second link");
+				UUID id = firstId(owner, "switches");
+				same(t, RenameResult.BAD_NAME, service.rename(owner, id, "  "), "blank");
+				same(t, RenameResult.BAD_NAME, service.rename(owner, id, "x".repeat(33)), "33 letters");
+				same(t, RenameResult.OK, service.rename(owner, id, "x".repeat(32)), "32 letters");
+				same(t, RenameResult.NAME_TAKEN, service.rename(owner, id, "redstone dust + stick 2"), "taken, whatever the case");
+				same(t, RenameResult.OK, service.rename(owner, id, " Gate "), "good name");
+				same(t, RenameResult.OK, service.rename(owner, id, "GATE"), "its own name in capitals");
+				same(t, "GATE", service.entries(owner).get(0).name(), "new name");
+			})
+			.thenSucceed();
+	}
+
+	@GameTest(template = "empty")
+	public static void addingARetunedLinkMovesItsSwitch(GameTestHelper t) {
+		UUID owner = UUID.randomUUID();
+		receiver(t, LINK, Items.COPPER_INGOT, Items.STICK);
+		receiver(t, OTHER, Items.COPPER_INGOT, Items.STICK);
+		t.startSequence().thenIdle(12)
+			.thenExecute(() -> {
+				add(t, owner, LINK);
+				Offsite.service().setSwitch(owner, firstId(owner, "switches"), true);
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				powered(t, OTHER, true);
+				BlockEntityBehaviour.get(t.getLevel(), t.absolutePos(LINK), LinkBehaviour.TYPE)
+					.setFrequency(false, new ItemStack(Items.FLINT));
+				same(t, new Added(AddResult.RETUNED, "Copper Ingot + Stick"), add(t, owner, LINK), "retuned");
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				powered(t, LINK, true);
+				powered(t, OTHER, false);
+				same(t, 1, Offsite.service().entries(owner).size(), "still one switch");
+			})
+			.thenSucceed();
+	}
+
+	/** Through the real click path, so Create gets its chance to grab the item for the frequency slot. */
+	@GameTest(template = "empty")
+	public static void clickingALinkWithTheItemAddsIt(GameTestHelper t) {
+		receiver(t, LINK, Items.CLAY_BALL, Items.STICK);
+		var player = FakePlayerFactory.get(t.getLevel(), new GameProfile(UUID.randomUUID(), "Clicker"));
+		// Another test turns on operatorsOnly for everyone.
+		t.getLevel().getServer().getPlayerList().getOps().add(new ServerOpListEntry(player.getGameProfile(), 2, false));
+		t.startSequence().thenIdle(12)
+			.thenExecute(() -> {
+				BlockPos pos = t.absolutePos(LINK);
+				ItemStack item = new ItemStack(Offsite.LINK_ITEM.get());
+				player.setItemInHand(InteractionHand.MAIN_HAND, item);
+				var before = BlockEntityBehaviour.get(t.getLevel(), pos, LinkBehaviour.TYPE).getNetworkKey();
+				var hit = new BlockHitResult(Vec3.atCenterOf(pos), Direction.UP, pos, false);
+
+				player.setShiftKeyDown(true);
+				player.gameMode.useItemOn(player, t.getLevel(), item, InteractionHand.MAIN_HAND, hit);
+				same(t, 0, Offsite.service().entries(player.getUUID()).size(), "sneaking adds nothing");
+				player.setShiftKeyDown(false);
+				player.gameMode.useItemOn(player, t.getLevel(), item, InteractionHand.MAIN_HAND, hit);
+				var entries = Offsite.service().entries(player.getUUID());
+				same(t, 1, entries.size(), "added");
+				same(t, before, BlockEntityBehaviour.get(t.getLevel(), pos, LinkBehaviour.TYPE).getNetworkKey(), "frequency untouched");
+
+				UUID id = entries.get(0).id();
+				OffsiteNetwork.handle(player, new OffsiteNetwork.Action(OffsiteNetwork.Kind.RENAME, id, "Gate"));
+				same(t, "Gate", Offsite.service().entries(player.getUUID()).get(0).name(), "renamed from the screen");
+				player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+				OffsiteNetwork.handle(player, new OffsiteNetwork.Action(OffsiteNetwork.Kind.REMOVE, id, ""));
+				same(t, 1, Offsite.service().entries(player.getUUID()).size(), "ignored without the item in hand");
+				player.setItemInHand(InteractionHand.MAIN_HAND, item);
+				OffsiteNetwork.handle(player, new OffsiteNetwork.Action(OffsiteNetwork.Kind.REMOVE, id, ""));
+				same(t, 0, Offsite.service().entries(player.getUUID()).size(), "removed from the screen");
+			})
+			.thenSucceed();
+	}
+
+	@GameTest(template = "empty")
+	public static void itemIsCraftable(GameTestHelper t) {
+		var grid = CraftingInput.of(3, 3, java.util.List.of(
+			ItemStack.EMPTY, AllItems.TRANSMITTER.asStack(), ItemStack.EMPTY,
+			AllItems.BRASS_INGOT.asStack(), AllItems.ELECTRON_TUBE.asStack(), AllItems.BRASS_INGOT.asStack(),
+			ItemStack.EMPTY, AllBlocks.COGWHEEL.asStack(), ItemStack.EMPTY));
+		var recipe = t.getLevel().getRecipeManager().getRecipeFor(RecipeType.CRAFTING, grid, t.getLevel());
+		t.assertTrue(recipe.isPresent(), "recipe found");
+		t.assertTrue(recipe.get().value().assemble(grid, t.getLevel().registryAccess()).is(Offsite.LINK_ITEM.get()), "makes the item");
+		t.succeed();
+	}
+
+	private static String key(UUID owner, String name) {
+		for (var item : Offsite.service().stock(owner, firstId(owner, "stocks")).getAsJsonArray("items"))
+			if (item.getAsJsonObject().get("name").getAsString().equals(name))
+				return item.getAsJsonObject().get("key").getAsString();
+		throw new IllegalStateException("no " + name);
+	}
+
+	@GameTest(template = "empty", timeoutTicks = 200)
+	public static void ordersBecomeAddressedPackages(GameTestHelper t) {
+		UUID owner = UUID.randomUUID();
+		warehouse(t);
+		t.startSequence().thenIdle(30)
+			.thenExecute(() -> {
+				add(t, owner, STOCK_LINK);
+				OffsiteService service = Offsite.service();
+				UUID id = firstId(owner, "stocks");
+				OrderLine diamonds = new OrderLine(key(owner, "Diamond"), 65);
+				OrderLine cogs = new OrderLine(key(owner, "Cogwheel"), 3);
+				String longest = "a".repeat(25);
+
+				same(t, OrderResult.GONE, service.order(UUID.randomUUID(), id, List.of(diamonds), "Home"), "stranger");
+				same(t, OrderResult.BAD_ORDER, service.order(owner, id, List.of(), "Home"), "empty order");
+				same(t, OrderResult.BAD_ORDER, service.order(owner, id, List.of(diamonds), "  "), "no address");
+				same(t, OrderResult.BAD_ORDER, service.order(owner, id, List.of(diamonds), longest + "a"), "26 letter address");
+				same(t, OrderResult.BAD_ORDER, service.order(owner, id, List.of(diamonds, diamonds), "Home"), "same item twice");
+				same(t, OrderResult.BAD_ORDER, service.order(owner, id, List.of(new OrderLine(diamonds.key(), 0)), "Home"), "none");
+				same(t, OrderResult.BAD_ORDER, service.order(owner, id, List.of(new OrderLine(diamonds.key(), -5)), "Home"), "less than none");
+				same(t, OrderResult.NOT_ENOUGH, service.order(owner, id, List.of(cogs, new OrderLine(diamonds.key(), 71)), "Home"), "one too many");
+				same(t, OrderResult.NOT_ENOUGH, service.order(owner, id, List.of(new OrderLine("minecraft:dirt#0", 1)), "Home"), "not in stock");
+				LogisticsNetwork network = network(t);
+				network.locked = true;
+				network.owner = UUID.randomUUID();
+				same(t, OrderResult.LOCKED, service.order(owner, id, List.of(diamonds), "Home"), "locked");
+				network.locked = false;
+
+				BarrelBlockEntity barrel = t.getBlockEntity(STOCK_LINK.below(2));
+				same(t, 70, barrel.countItem(Items.DIAMOND), "refused orders take nothing");
+				PackagerBlockEntity packager = t.getBlockEntity(STOCK_LINK.below());
+				t.assertTrue(packager.heldBox.isEmpty() && packager.queuedExitingPackages.isEmpty(), "and make no packages");
+
+				same(t, OrderResult.SENT, service.order(owner, id, List.of(diamonds, cogs), " " + longest + " "), "good order");
+				same(t, 5, barrel.countItem(Items.DIAMOND), "diamonds left");
+				same(t, 0, barrel.countItem(AllBlocks.COGWHEEL.asItem()), "cogwheels left");
+				int packed = 0;
+				List<ItemStack> boxes = new ArrayList<>(List.of(packager.heldBox));
+				packager.queuedExitingPackages.forEach(b -> boxes.add(b.stack));
+				for (ItemStack box : boxes) {
+					same(t, longest, PackageItem.getAddress(box), "address");
+					var contents = PackageItem.getContents(box);
+					for (int i = 0; i < contents.getSlots(); i++)
+						packed += contents.getStackInSlot(i).getCount();
+				}
+				same(t, 68, packed, "items packed");
+			})
+			// Create's cached summary would still be wrong here.
+			.thenIdle(5)
+			.thenExecute(() -> {
+				UUID id = firstId(owner, "stocks");
+				OffsiteService service = Offsite.service();
+				BarrelBlockEntity barrel = t.getBlockEntity(STOCK_LINK.below(2));
+				PackagerBlockEntity packager = t.getBlockEntity(STOCK_LINK.below());
+				OrderLine diamond = new OrderLine(key(owner, "Diamond"), 1);
+				for (int i = 0; i < 50; i++)
+					packager.queuedExitingPackages.add(new BigItemStack(new ItemStack(Items.STONE), 1));
+				same(t, 5, count(service.stock(owner, id), "Diamond"), "stock list afterwards");
+				same(t, OrderResult.BUSY, service.order(owner, id, List.of(diamond), "Home"), "backed up");
+				same(t, 5, barrel.countItem(Items.DIAMOND), "busy takes nothing");
+				packager.queuedExitingPackages.clear();
+				packager.heldBox = ItemStack.EMPTY;
+			})
+			.thenSucceed();
+	}
+
+	/** Shulker boxes ship one to a package, and Create would drop everything after package 100. */
+	@GameTest(template = "empty", timeoutTicks = 200)
+	public static void ordersThatNeedTooManyPackagesAreRefused(GameTestHelper t) {
+		UUID owner = UUID.randomUUID();
+		warehouse(t);
+		BlockPos barrelPos = STOCK_LINK.below(2);
+		t.setBlock(barrelPos, AllBlocks.CREATIVE_CRATE.getDefaultState());
+		t.runAfterDelay(3, () -> {
+			BlockEntityBehaviour.get(t.getLevel(), t.absolutePos(barrelPos), FilteringBehaviour.TYPE)
+				.setFilter(new ItemStack(Items.SHULKER_BOX));
+		});
+		t.startSequence().thenIdle(40)
+			.thenExecute(() -> {
+				add(t, owner, STOCK_LINK);
+				UUID id = firstId(owner, "stocks");
+				String shulker = key(owner, "Shulker Box");
+				same(t, OrderResult.TOO_BIG, Offsite.service().order(owner, id, List.of(new OrderLine(shulker, 101)), "Home"), "101 packages");
+				same(t, OrderResult.SENT, Offsite.service().order(owner, id, List.of(new OrderLine(shulker, 100)), "Home"), "100 packages");
+				PackagerBlockEntity packager = t.getBlockEntity(STOCK_LINK.below());
+				same(t, 99, packager.queuedExitingPackages.size(), "packages behind the first");
+				packager.queuedExitingPackages.clear();
+				packager.heldBox = ItemStack.EMPTY;
+			})
+			.thenSucceed();
+	}
+
+	@GameTest(template = "empty")
+	public static void ownersSeeTheirTrains(GameTestHelper t) {
+		UUID owner = UUID.randomUUID();
+		Train train = new Train(UUID.randomUUID(), owner, null, List.of(), List.of(), false,
+			net.minecraft.network.chat.Component.literal("Ore Express"), TrainIconType.getDefault(), 0);
+		GlobalStation station = new GlobalStation();
+		station.name = "Smelter";
+		train.navigation.destination = station;
+		train.navigation.distanceToDestination = 120.4;
+		train.speed = -0.5;
+		Create.RAILWAYS.trains.put(train.id, train);
+		try {
+			JsonArray trains = state(owner).getAsJsonArray("trains");
+			same(t, 1, trains.size(), "owner sees");
+			JsonObject json = trains.get(0).getAsJsonObject();
+			same(t, "Ore Express", json.get("name").getAsString(), "name");
+			same(t, "Smelter", json.get("to").getAsString(), "destination");
+			same(t, 120, json.get("distance").getAsInt(), "distance");
+			same(t, 10.0, json.get("speed").getAsDouble(), "speed");
+			same(t, "none", json.get("schedule").getAsString(), "schedule");
+			same(t, 0, state(UUID.randomUUID()).getAsJsonArray("trains").size(), "stranger sees");
+		} finally {
+			Create.RAILWAYS.trains.remove(train.id);
+		}
+		t.succeed();
 	}
 
 	private static LogisticsNetwork network(GameTestHelper t) {
@@ -331,11 +576,12 @@ public class OffsiteGameTests {
 		GameProfile op = new GameProfile(UUID.randomUUID(), "Operator");
 		GameProfile visitor = new GameProfile(UUID.randomUUID(), "Visitor");
 		t.getLevel().getServer().getPlayerList().getOps().add(new ServerOpListEntry(op, 2, false));
+		OffsiteConfig.OPERATORS_ONLY.set(true);
 		receiver(t, LINK, Items.AMETHYST_SHARD, Items.STICK);
 		CompletableFuture<?>[] done = new CompletableFuture<?>[1];
 		t.startSequence().thenIdle(12)
 			.thenExecute(() -> {
-				add(t, op.getId(), LINK, "Gate");
+				add(t, op.getId(), LINK);
 				String code = Offsite.service().pairing.issue(op);
 				String visitorCode = Offsite.service().pairing.issue(visitor);
 				UUID id = firstId(op.getId(), "switches");
@@ -379,7 +625,7 @@ public class OffsiteGameTests {
 		HttpResponse<String> state = http("/api/state", token, null);
 		status(200, state, "state");
 		JsonArray switches = JsonParser.parseString(state.body()).getAsJsonObject().getAsJsonArray("switches");
-		if (switches.size() != 1 || !switches.get(0).getAsJsonObject().get("name").getAsString().equals("Gate"))
+		if (switches.size() != 1 || !switches.get(0).getAsJsonObject().get("name").getAsString().equals("Amethyst Shard + Stick"))
 			throw new IllegalStateException("wrong switches " + switches);
 
 		status(400, http("/api/switch", token, "{\"id\":\"" + id + "\",\"on\":\"true\"}"), "on as text");
@@ -387,6 +633,13 @@ public class OffsiteGameTests {
 		status(404, http("/api/switch", token, "{\"id\":\"" + UUID.randomUUID() + "\",\"on\":true}"), "unknown id");
 		status(404, http("/api/stock", token, "{\"id\":\"" + id + "\"}"), "a switch is not a stock list");
 		status(404, http("/api/other", token, null), "unknown path");
+		status(400, http("/api/order", token, "{\"id\":\"" + id + "\",\"address\":\"Home\"}"), "order without items");
+		status(400, http("/api/order", token, "{\"id\":\"" + id + "\",\"address\":\"Home\",\"items\":[{\"key\":\"a\",\"count\":1.5}]}"), "half an item");
+		status(400, http("/api/order", token, "{\"id\":\"" + id + "\",\"address\":\"Home\",\"items\":[{\"key\":\"a\",\"count\":99999999999}]}"), "huge order");
+		status(404, http("/api/order", token, "{\"id\":\"" + id + "\",\"address\":\"Home\",\"items\":[{\"key\":\"a\",\"count\":1}]}"), "order from a switch");
+		status(400, http("/api/rename", token, "{\"id\":\"" + id + "\",\"name\":\"\"}"), "blank name");
+		status(200, http("/api/rename", token, "{\"id\":\"" + id + "\",\"name\":\"Gate\"}"), "rename");
+		status(404, http("/api/remove", token, "{\"id\":\"" + UUID.randomUUID() + "\"}"), "remove unknown");
 		status(200, http("/api/switch", token, "{\"id\":\"" + id + "\",\"on\":true}"), "switch on");
 
 		status(200, http("/api/unlink", token, "{}"), "unlink");

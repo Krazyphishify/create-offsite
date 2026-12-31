@@ -1,8 +1,10 @@
 package dev.krazyphish.offsite;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import com.google.gson.JsonArray;
@@ -10,27 +12,56 @@ import com.google.gson.JsonObject;
 import com.mojang.authlib.GameProfile;
 import com.simibubi.create.Create;
 import com.simibubi.create.content.logistics.BigItemStack;
+import com.simibubi.create.content.logistics.box.PackageItem;
+import com.simibubi.create.content.logistics.packager.PackagingRequest;
 import com.simibubi.create.content.logistics.packagerLink.LogisticallyLinkedBehaviour;
+import com.simibubi.create.content.logistics.packagerLink.LogisticallyLinkedBehaviour.RequestType;
 import com.simibubi.create.content.logistics.packagerLink.LogisticsManager;
 import com.simibubi.create.content.logistics.packagerLink.LogisticsNetwork;
+import com.simibubi.create.content.logistics.stockTicker.PackageOrderWithCrafts;
 import com.simibubi.create.content.redstone.link.LinkBehaviour;
 import com.simibubi.create.content.redstone.link.RedstoneLinkNetworkHandler.Frequency;
+import com.simibubi.create.content.trains.entity.Train;
+import com.simibubi.create.content.trains.station.GlobalStation;
 import com.simibubi.create.foundation.blockEntity.behaviour.BlockEntityBehaviour;
 
 import dev.krazyphish.offsite.OffsiteData.StockView;
 import net.createmod.catnip.data.Couple;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.BlockGetter;
 
 /** The actual features. Main thread only, except {@link #pairing}. */
 public class OffsiteService {
 	public static final int MAX_NAME_LENGTH = 32;
 
+	/** As many as Create's own order screen. */
+	public static final int MAX_ORDER_LINES = 9;
+	/** Create's packager silently drops whatever is left of an order after this many. */
+	public static final int MAX_ORDER_PACKAGES = 100;
+	/** What fits in the Stock Keeper's address box. */
+	public static final int MAX_ADDRESS_LENGTH = 25;
+
 	public enum AddResult {
-		SWITCH, STOCK, NOTHING_THERE, NO_FREQUENCY, LOCKED, NAME_TAKEN, BAD_NAME
+		SWITCH, STOCK, RETUNED, ALREADY_ADDED, NOTHING_THERE, NO_FREQUENCY, LOCKED
 	}
+
+	/** The name is what it is called on the phone, or empty if nothing was added. */
+	public record Added(AddResult result, String name) {}
+
+	public enum RenameResult {
+		OK, GONE, BAD_NAME, NAME_TAKEN
+	}
+
+	public enum OrderResult {
+		SENT, GONE, LOCKED, BAD_ORDER, TOO_BIG, NOT_ENOUGH, BUSY
+	}
+
+	public record OrderLine(String key, int count) {}
 
 	public final MinecraftServer server;
 	public final Pairing<GameProfile> pairing = new Pairing<>(System::currentTimeMillis);
@@ -67,6 +98,10 @@ public class OffsiteService {
 		data.setDirty();
 	}
 
+	public int phoneCount(UUID player) {
+		return (int) data.phones.values().stream().filter(p -> p.getId().equals(player)).count();
+	}
+
 	public int unlinkAllPhones(UUID player) {
 		int before = data.phones.size();
 		data.phones.values().removeIf(p -> p.getId().equals(player));
@@ -76,39 +111,97 @@ public class OffsiteService {
 
 	// Setting up
 
-	public AddResult add(UUID owner, ServerLevel level, BlockPos pos, String rawName) {
-		String name = rawName.strip();
-		if (name.isEmpty() || name.length() > MAX_NAME_LENGTH)
-			return AddResult.BAD_NAME;
-		if (names(owner).anyMatch(name::equalsIgnoreCase))
-			return AddResult.NAME_TAKEN;
+	public static boolean canAdd(BlockGetter level, BlockPos pos) {
+		return BlockEntityBehaviour.get(level, pos, LinkBehaviour.TYPE) != null
+			|| BlockEntityBehaviour.get(level, pos, LogisticallyLinkedBehaviour.TYPE) != null;
+	}
 
+	public Added add(UUID owner, ServerLevel level, BlockPos pos) {
 		LinkBehaviour link = BlockEntityBehaviour.get(level, pos, LinkBehaviour.TYPE);
-		if (link != null) {
-			Couple<Frequency> key = link.getNetworkKey();
-			// Every untuned link shares this channel, so a switch on it would trip all of them.
-			if (key.getFirst().getStack().isEmpty() && key.getSecond().getStack().isEmpty())
-				return AddResult.NO_FREQUENCY;
-			PhoneSwitch added = new PhoneSwitch(UUID.randomUUID(), owner, name, GlobalPos.of(level.dimension(), pos),
-				key, false);
-			data.switches.add(added);
-			data.setDirty();
-			Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, added);
-			return AddResult.SWITCH;
-		}
+		if (link != null)
+			return addSwitch(owner, level, pos, link.getNetworkKey());
 
 		LogisticallyLinkedBehaviour stock = BlockEntityBehaviour.get(level, pos, LogisticallyLinkedBehaviour.TYPE);
 		if (stock == null)
-			return AddResult.NOTHING_THERE;
+			return new Added(AddResult.NOTHING_THERE, "");
 		if (lockedFor(owner, Create.LOGISTICS.logisticsNetworks.get(stock.freqId)))
-			return AddResult.LOCKED;
+			return new Added(AddResult.LOCKED, "");
+		Optional<StockView> existing = stocks(owner).filter(s -> s.network().equals(stock.freqId)).findFirst();
+		if (existing.isPresent())
+			return new Added(AddResult.ALREADY_ADDED, existing.get().name());
+		String name = freeName(owner, "Stock");
 		data.stocks.add(new StockView(UUID.randomUUID(), owner, name, stock.freqId));
 		data.setDirty();
-		return AddResult.STOCK;
+		return new Added(AddResult.STOCK, name);
 	}
 
-	public boolean remove(UUID owner, String name) {
-		Optional<PhoneSwitch> found = switches(owner).filter(s -> s.name.equalsIgnoreCase(name)).findFirst();
+	private Added addSwitch(UUID owner, ServerLevel level, BlockPos pos, Couple<Frequency> key) {
+		ItemStack first = key.getFirst().getStack();
+		ItemStack second = key.getSecond().getStack();
+		// Every untuned link shares this channel, so a switch on it would trip all of them.
+		if (first.isEmpty() && second.isEmpty())
+			return new Added(AddResult.NO_FREQUENCY, "");
+
+		GlobalPos where = GlobalPos.of(level.dimension(), pos);
+		Optional<PhoneSwitch> existing = switches(owner).filter(s -> s.pos.equals(where)).findFirst();
+		if (existing.isPresent()) {
+			PhoneSwitch old = existing.get();
+			if (old.getNetworkKey().equals(key))
+				return new Added(AddResult.ALREADY_ADDED, old.name());
+			Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, old);
+			old.setKey(key);
+			Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, old);
+			data.setDirty();
+			return new Added(AddResult.RETUNED, old.name());
+		}
+
+		String name = freeName(owner, Stream.of(first, second).filter(s -> !s.isEmpty())
+			.map(s -> s.getHoverName().getString()).collect(Collectors.joining(" + ")));
+		PhoneSwitch added = new PhoneSwitch(UUID.randomUUID(), owner, name, where, key, false);
+		data.switches.add(added);
+		data.setDirty();
+		Create.REDSTONE_LINK_NETWORK_HANDLER.addToNetwork(level, added);
+		return new Added(AddResult.SWITCH, name);
+	}
+
+	/** Shortens the name to fit, and numbers it if it is already in use. */
+	private String freeName(UUID owner, String wanted) {
+		String name = shorten(wanted, MAX_NAME_LENGTH);
+		for (int i = 2; isTaken(owner, name, null); i++) {
+			String suffix = " " + i;
+			name = shorten(wanted, MAX_NAME_LENGTH - suffix.length()) + suffix;
+		}
+		return name;
+	}
+
+	private static String shorten(String text, int length) {
+		return text.length() <= length ? text : text.substring(0, length).strip();
+	}
+
+	private boolean isTaken(UUID owner, String name, UUID except) {
+		return switches(owner).anyMatch(s -> !s.id.equals(except) && s.name().equalsIgnoreCase(name))
+			|| stocks(owner).anyMatch(s -> !s.id().equals(except) && s.name().equalsIgnoreCase(name));
+	}
+
+	public RenameResult rename(UUID owner, UUID id, String rawName) {
+		String name = rawName.strip();
+		if (name.isEmpty() || name.length() > MAX_NAME_LENGTH)
+			return RenameResult.BAD_NAME;
+		Optional<PhoneSwitch> found = findSwitch(owner, id);
+		Optional<StockView> stock = findStock(owner, id);
+		if (found.isEmpty() && stock.isEmpty())
+			return RenameResult.GONE;
+		if (isTaken(owner, name, id))
+			return RenameResult.NAME_TAKEN;
+		found.ifPresent(s -> s.rename(name));
+		stock.ifPresent(s -> data.stocks.set(data.stocks.indexOf(s), new StockView(id, owner, name, s.network())));
+		data.setDirty();
+		return RenameResult.OK;
+	}
+
+	/** False if this player has nothing with that id. */
+	public boolean remove(UUID owner, UUID id) {
+		Optional<PhoneSwitch> found = findSwitch(owner, id);
 		if (found.isPresent()) {
 			PhoneSwitch removed = found.get();
 			data.switches.remove(removed);
@@ -119,14 +212,25 @@ public class OffsiteService {
 				Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, removed);
 			return true;
 		}
-		boolean gone = data.stocks.removeIf(s -> s.owner().equals(owner) && s.name().equalsIgnoreCase(name));
+		boolean gone = findStock(owner, id).map(data.stocks::remove).orElse(false);
 		if (gone)
 			data.setDirty();
 		return gone;
 	}
 
-	public Stream<String> names(UUID owner) {
-		return Stream.concat(switches(owner).map(s -> s.name), stocks(owner).map(StockView::name));
+	/** What the settings screen lists. */
+	public List<OffsiteNetwork.Entry> entries(UUID owner) {
+		return Stream.concat(
+			switches(owner).map(s -> new OffsiteNetwork.Entry(s.id, s.name(), false)),
+			stocks(owner).map(s -> new OffsiteNetwork.Entry(s.id(), s.name(), true))).toList();
+	}
+
+	private Optional<PhoneSwitch> findSwitch(UUID owner, UUID id) {
+		return switches(owner).filter(s -> s.id.equals(id)).findFirst();
+	}
+
+	private Optional<StockView> findStock(UUID owner, UUID id) {
+		return stocks(owner).filter(s -> s.id().equals(id)).findFirst();
 	}
 
 	private Stream<PhoneSwitch> switches(UUID owner) {
@@ -147,7 +251,7 @@ public class OffsiteService {
 
 	/** False if this player has no such switch. */
 	public boolean setSwitch(UUID owner, UUID id, boolean on) {
-		Optional<PhoneSwitch> found = switches(owner).filter(s -> s.id.equals(id)).findFirst();
+		Optional<PhoneSwitch> found = findSwitch(owner, id);
 		if (found.isEmpty())
 			return false;
 		PhoneSwitch target = found.get();
@@ -167,7 +271,7 @@ public class OffsiteService {
 			ServerLevel level = server.getLevel(s.pos.dimension());
 			JsonObject json = new JsonObject();
 			json.addProperty("id", s.id.toString());
-			json.addProperty("name", s.name);
+			json.addProperty("name", s.name());
 			json.addProperty("on", s.isOn());
 			json.addProperty("loaded", level != null && level.isLoaded(s.pos.pos()));
 			switches.add(json);
@@ -183,12 +287,13 @@ public class OffsiteService {
 		json.addProperty("player", player.getName());
 		json.add("switches", switches);
 		json.add("stocks", stocks);
+		json.add("trains", trains(player.getId()));
 		return json;
 	}
 
 	/** Null if this player has no such stock list. */
 	public JsonObject stock(UUID owner, UUID id) {
-		Optional<StockView> found = stocks(owner).filter(s -> s.id().equals(id)).findFirst();
+		Optional<StockView> found = findStock(owner, id);
 		if (found.isEmpty())
 			return null;
 		UUID networkId = found.get().network();
@@ -209,15 +314,98 @@ public class OffsiteService {
 		json.addProperty("links", network.totalLinks.size());
 		json.addProperty("unloadedLinks", Create.LOGISTICS.getUnloadedLinkCount(networkId));
 		// Not getStacksByCount: that caches a sorted list inside a summary Create still shares with others.
-		List<BigItemStack> stacks = LogisticsManager.getSummaryOfNetwork(networkId, false).getStacks();
+		// And not the cached summary, which reads too low for up to a second after an order.
+		List<BigItemStack> stacks = LogisticsManager.getSummaryOfNetwork(networkId, true).getStacks();
 		for (BigItemStack stack : stacks) {
 			JsonObject item = new JsonObject();
+			item.addProperty("key", itemKey(stack.stack));
 			item.addProperty("name", stack.stack.getHoverName().getString());
 			item.addProperty("count", stack.count);
 			item.addProperty("endless", stack.isInfinite());
+			item.addProperty("stack", stack.stack.getMaxStackSize());
+			item.addProperty("most", Math.min(stack.count, perPackage(stack.stack) * MAX_ORDER_PACKAGES));
 			items.add(item);
 		}
 		return json;
+	}
+
+	private static JsonArray trains(UUID owner) {
+		JsonArray trains = new JsonArray();
+		for (Train train : Create.RAILWAYS.trains.values()) {
+			if (!owner.equals(train.owner))
+				continue;
+			JsonObject json = new JsonObject();
+			json.addProperty("id", train.id.toString());
+			json.addProperty("name", train.name.getString());
+			json.addProperty("speed", Math.abs(train.speed) * 20);
+			json.addProperty("derailed", train.derailed);
+			GlobalStation at = train.getCurrentStation();
+			if (at != null)
+				json.addProperty("at", at.name);
+			GlobalStation to = train.navigation.destination;
+			if (to != null) {
+				json.addProperty("to", to.name);
+				json.addProperty("distance", Math.round(train.navigation.distanceToDestination));
+				json.addProperty("signal", train.navigation.waitingForSignal != null);
+			}
+			json.addProperty("schedule", train.runtime.getSchedule() == null ? "none"
+				: train.runtime.completed ? "done" : train.runtime.paused ? "paused" : "running");
+			trains.add(json);
+		}
+		return trains;
+	}
+
+	// Ordering
+
+	/** Names a stack, enchantments and all, for as long as the server runs. */
+	private static String itemKey(ItemStack stack) {
+		return BuiltInRegistries.ITEM.getKey(stack.getItem()) + "#" + Integer.toHexString(ItemStack.hashItemAndComponents(stack));
+	}
+
+	/** Things that can't go in a shulker box are packed one stack at a time, and those stacks may be partly used up. */
+	private static int perPackage(ItemStack stack) {
+		return stack.getItem().canFitInsideContainerItems() ? stack.getMaxStackSize() * PackageItem.SLOTS : 1;
+	}
+
+	/** All or nothing: Create itself would quietly send whatever it can find. */
+	public OrderResult order(UUID owner, UUID id, List<OrderLine> lines, String rawAddress) {
+		String address = rawAddress.strip();
+		if (address.isEmpty() || address.length() > MAX_ADDRESS_LENGTH || address.chars().anyMatch(Character::isISOControl)
+			|| lines.isEmpty() || lines.size() > MAX_ORDER_LINES
+			|| lines.stream().anyMatch(l -> l.count() < 1)
+			|| lines.stream().map(OrderLine::key).distinct().count() != lines.size())
+			return OrderResult.BAD_ORDER;
+		Optional<StockView> found = findStock(owner, id);
+		if (found.isEmpty())
+			return OrderResult.GONE;
+		UUID network = found.get().network();
+		if (lockedFor(owner, Create.LOGISTICS.logisticsNetworks.get(network)))
+			return OrderResult.LOCKED;
+
+		List<BigItemStack> available = LogisticsManager.getSummaryOfNetwork(network, true).getStacks();
+		List<BigItemStack> wanted = new ArrayList<>();
+		int total = 0;
+		long packages = 0;
+		for (OrderLine line : lines) {
+			List<BigItemStack> matches = available.stream().filter(s -> itemKey(s.stack).equals(line.key())).toList();
+			if (matches.size() != 1 || line.count() > matches.get(0).count)
+				return OrderResult.NOT_ENOUGH;
+			ItemStack stack = matches.get(0).stack;
+			packages += (line.count() + perPackage(stack) - 1) / perPackage(stack);
+			wanted.add(new BigItemStack(stack.copy(), line.count()));
+			total += line.count();
+		}
+		if (packages > MAX_ORDER_PACKAGES)
+			return OrderResult.TOO_BIG;
+
+		// The same steps as LogisticsManager.broadcastPackageRequest, stopping if the packagers can't cover it.
+		var requests = LogisticsManager.findPackagersForRequest(network, PackageOrderWithCrafts.simple(wanted), null, address);
+		if (requests.values().stream().mapToInt(PackagingRequest::getCount).sum() < total)
+			return OrderResult.NOT_ENOUGH;
+		if (requests.keySet().stream().anyMatch(p -> p.isTooBusyFor(RequestType.PLAYER)))
+			return OrderResult.BUSY;
+		LogisticsManager.performPackageRequests(requests);
+		return OrderResult.SENT;
 	}
 
 	/** Same rule as Create's own mayInteract, which needs the player to be online. */
