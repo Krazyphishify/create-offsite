@@ -88,14 +88,14 @@ test("linking with a code", async () => {
 test("a switch flips, and goes back if it's refused", async () => {
 	await link();
 	await appear("k", "switch", { id: "gate" });
-	assert.match(image("k"), />Off</);
-	answers["/api/switch"] = async () => { assert.match(image("k"), />On</, "shows at once"); state.switches[0].on = true; return [200, {}]; };
+	assert.match(image("k"), />OFF</);
+	answers["/api/switch"] = async () => { assert.match(image("k"), />ON</, "shows at once"); state.switches[0].on = true; return [200, {}]; };
 	await press("k");
 	assert.deepEqual(posts("/api/switch"), [{ id: "gate", on: true }]);
-	assert.match(image("k"), />On</);
+	assert.match(image("k"), />ON</);
 	answers["/api/switch"] = () => [404, { error: "gone" }];
 	await press("k");
-	assert.match(image("k"), />On</);
+	assert.match(image("k"), />ON</);
 	assert.equal(events("showAlert", "k"), 1);
 	delete answers["/api/switch"];
 	await plugin.receive({ event: "didReceiveSettings", context: "k", payload: { settings: { id: "gate", press: "on", label: "My gate" } } });
@@ -119,7 +119,7 @@ test("an answer from before a press doesn't undo it", async () => {
 	await wait(50);
 	answer();
 	await Promise.all([polling, pressing]);
-	assert.match(image("k"), />On</);
+	assert.match(image("k"), />ON</);
 });
 
 test("a saved order isn't sent twice by a double press", async () => {
@@ -131,7 +131,7 @@ test("a saved order isn't sent twice by a double press", async () => {
 	assert.equal(events("showOk", "k"), 1);
 	assert.match(image("k"), />Sent</);
 	await wait(1600);
-	assert.match(image("k"), />Send</);
+	assert.match(image("k"), />Workshop</);
 	answers["/api/saved/send"] = () => [409, { error: "There isn't enough in stock." }];
 	await press("k");
 	assert.equal(events("showAlert", "k"), 1);
@@ -141,9 +141,9 @@ test("a saved order isn't sent twice by a double press", async () => {
 test("stock shows a count, and only orders when told how", async () => {
 	await link();
 	await appear("k", "stock", { stock: "main", item: "iron#1", itemName: "Iron Ingot" });
-	assert.match(image("k"), /12\.8k/);
+	assert.match(image("k"), />1<[\s\S]*>2<[\s\S]*>\.<[\s\S]*>8<[\s\S]*>k</);
 	assert.match(image("k"), /base64,UE5H/);
-	assert.match(image("k"), /#46271f/, "low");
+	assert.match(image("k"), /#ff7a60/, "low");
 	await press("k");
 	assert.equal(posts("/api/order").length, 0);
 	await wait(1600);
@@ -166,7 +166,9 @@ test("sensors only show, and trains pause", async () => {
 	await appear("s", "sensor", { id: "tank" });
 	assert.match(image("s"), /11 of 15/);
 	await appear("t", "train", { id: "ore" });
-	assert.match(image("t"), /Smelter[\s\S]*1240 blocks/);
+	assert.match(image("t"), /Smelter|1240 blocks/);
+	assert.match(draw.train("Ore", state.trains[0], true), /Smelter/);
+	assert.match(draw.train("Ore", state.trains[0], false), /1240 blocks/);
 	await appear("n", "train", { id: "rust" });
 	await appear("g", "switch", { id: "missing" });
 	assert.match(image("g"), /Gone/);
@@ -176,7 +178,7 @@ test("sensors only show, and trains pause", async () => {
 	state.trains[0].schedule = "pausing";
 	await press("t");
 	assert.deepEqual(posts("/api/train"), [{ id: "ore", paused: true }]);
-	assert.match(image("t"), /Pausing/);
+	assert.match(draw.train("Ore", state.trains[0], false), /Pausing/);
 	await press("t");
 	assert.deepEqual(posts("/api/train").at(-1), { id: "ore", paused: false });
 	await press("n");
@@ -213,4 +215,15 @@ test("quiet when nothing is showing or changing", async () => {
 	calls = [];
 	await plugin.poll();
 	assert.equal(calls.length, 0);
+});
+
+test("every look has its art", () => {
+	const train = { name: "T", speed: 0, derailed: false, schedule: "none" };
+	const keys = [draw.message("A", "b"), draw.saved("A", { address: "b" }, true), draw.saved("A", { address: "b" }, false)];
+	for (const on of [true, false]) for (const loaded of [true, false]) keys.push(draw.switch("A", { on, loaded }));
+	for (const strength of [0, 1, 15, undefined]) keys.push(draw.sensor("A", { loaded: true, strength }));
+	for (const min of [0, 9]) for (const picture of [undefined, "UE5H"]) keys.push(draw.stock("A", { count: 5, min }, picture));
+	for (const more of [{ derailed: true }, { schedule: "paused" }, { schedule: "pausing" }, { schedule: "running" }, { schedule: "running", to: "B", distance: 5, signal: true }, {}]) keys.push(draw.train("A", { ...train, ...more }));
+	assert.equal(new Set(keys).size, keys.length, "they all look different");
+	for (const image of keys) assert.doesNotMatch(image, /undefined|NaN/);
 });

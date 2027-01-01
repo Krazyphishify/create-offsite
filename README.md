@@ -92,7 +92,7 @@ Drag a **Create: Off-Site** action onto a key, then enter the same address you u
 - **Saved Order:** sends it.
 - **Train:** shows where it's going, and pauses or resumes its schedule.
 
-To work on it, run `node --test streamdeck/test/*.test.js`, and package it with `npx @elgato/cli pack streamdeck/com.krazyphish.offsite.sdPlugin`.
+The key art comes from `python3 streamdeck/art.py`. To work on it, run `node --test streamdeck/test/*.test.js`, and package it with `npx @elgato/cli pack streamdeck/com.krazyphish.offsite.sdPlugin`.
 
 ## Settings
 

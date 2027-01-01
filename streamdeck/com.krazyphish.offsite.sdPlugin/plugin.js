@@ -1,8 +1,11 @@
 "use strict";
 // Talks to the Stream Deck app on one side and to the Off-Site mod's web server on the other.
 
-const STATE_MS = 2000, STOCK_MS = 4000, LOCK_MS = 1500, TIMEOUT_MS = 8000;
-const C = { ground: "#20272a", slot: "#161b1d", text: "#e9ece6", dim: "#a0adad", glow: "#ff9a4d", hot: "#6d3516", bad: "#ff8f7d", brass: "#d8a343" };
+const fs = require("node:fs");
+const path = require("node:path");
+
+const STATE_MS = 2000, STOCK_MS = 4000, FLIP_MS = 4000, LOCK_MS = 1500, TIMEOUT_MS = 8000;
+const C = { text: "#f0dcae", dim: "#a8977a", glow: "#ff9a4d", bad: "#ff7a60", brass: "#f0cd78" };
 
 class ServerError extends Error {
 	constructor(status, message) { super(message); this.status = status; }
@@ -32,12 +35,22 @@ function wrap(text, width, lines) {
 	return out;
 }
 
-const text = (value, y, size, color, weight = 600) =>
-	`<text x="72" y="${y}" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="${size}" font-weight="${weight}" fill="${color}">${escape(value)}</text>`;
-const lines = (value, y, color = C.text, count = 2) =>
-	wrap(value, 12, count).map((line, i) => text(line, y + i * 24, 20, color)).join("");
-const key = (body, ground = C.ground) =>
-	`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="144" height="144" viewBox="0 0 144 144"><rect width="144" height="144" fill="${ground}"/>${body}</svg>`;
+const text = (value, x, y, size, color, more = "") =>
+	`<text x="${x}" y="${y}" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="${size}" font-weight="700" fill="${color}"${more}>${escape(value)}</text>`;
+
+/** The machines themselves are drawn by art.py. Only what changes is added here. */
+const art = new Map();
+function key(name, body) {
+	if (!art.has(name)) art.set(name, fs.readFileSync(path.join(__dirname, "imgs", "keys", name + "@2x.png"), "base64"));
+	return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="144" height="144" viewBox="0 0 144 144"><image x="0" y="0" width="144" height="144" xlink:href="data:image/png;base64,${art.get(name)}"/>${body}</svg>`;
+}
+
+/** The name, on the plate at the top. */
+function title(name, y = 0) {
+	const rows = wrap(name, 12, 2);
+	return rows.map((row, i) => text(row, 72, (rows.length === 1 ? 39 : 30) + y + i * 17, 16, C.text)).join("");
+}
+const strip = (value, color = C.text) => text(wrap(value, 14, 1)[0], 72, 127, 16, color);
 
 function short(n) {
 	if (n >= 1e9) return "∞";
@@ -45,34 +58,50 @@ function short(n) {
 	return n >= 1e6 ? cut(1e6, "M") : n >= 1e4 ? cut(1e3, "k") : String(n);
 }
 
+/** Split flaps, one for each character. */
+function flaps(value, color) {
+	const widths = [...value].map(c => c === "." ? 8 : 18);
+	let x = 72 - widths.reduce((a, b) => a + b, 0) / 2;
+	return [...value].map((c, i) => {
+		const left = x, width = widths[i];
+		x += width;
+		return `<rect x="${left + 1}" y="85" width="${width - 2}" height="20" rx="2" fill="#4a423a"/><rect x="${left + 1}" y="85" width="${width - 2}" height="10" rx="2" fill="#5c5248"/>`
+			+ text(c, left + width / 2, 101.5, 18, color) + `<rect x="${left + 1}" y="94.5" width="${width - 2}" height="1" fill="#000000" fill-opacity="0.55"/>`;
+	}).join("");
+}
+
 const draw = {
-	message: (title, note) => key(lines(title, 58, C.text) + (note ? text(note, 122, 18, C.dim) : "")),
+	message: (name, note) => key("blank", title(name, 6) + (note ? strip(note, C.dim) : "")),
 	switch(name, s) {
-		const on = s.on, knob = on ? 90 : 54;
-		return key(lines(name, 36) + `<rect x="36" y="76" width="72" height="36" rx="18" fill="${on ? C.hot : C.slot}"/>`
-			+ `<circle cx="${knob}" cy="94" r="14" fill="${on ? C.glow : "#7b888b"}"/>`
-			+ text(s.loaded ? on ? "On" : "Off" : "Not loaded", 134, 18, on ? C.glow : C.dim), on ? "#33261c" : C.ground);
+		const word = s.on ? "ON" : "OFF", size = s.on ? 20 : 15;
+		const glow = s.on ? text(word, 104, 101, size, C.glow, ` stroke="${C.glow}" stroke-width="5" stroke-opacity="0.35"`) : "";
+		return key((s.on ? "switch-on" : "switch-off") + (s.loaded ? "" : "-unloaded"), title(name) + glow + text(word, 104, s.on ? 101 : 98, size, s.on ? "#ffe2a0" : "#6f665c")
+			+ (s.loaded ? "" : strip("Not loaded", C.brass)));
 	},
 	sensor(name, s) {
-		const strength = s.strength ?? 0, known = s.loaded && s.strength !== undefined;
-		return key(lines(name, 36) + `<rect x="18" y="82" width="108" height="16" rx="8" fill="${C.slot}"/>`
-			+ (strength ? `<rect x="18" y="82" width="${Math.max(16, 108 * strength / 15)}" height="16" rx="8" fill="${C.glow}"/>` : "")
-			+ text(!s.loaded ? "Not loaded" : !known ? "Link is gone" : strength ? strength + " of 15" : "No power", 130, 20, strength ? C.glow : C.dim));
+		const strength = s.loaded && s.strength || 0, angle = Math.PI * (1 - strength / 15);
+		const at = (length, turn = 0) => (72 + Math.cos(angle + turn) * length).toFixed(1) + "," + (108 - Math.sin(angle + turn) * length).toFixed(1);
+		return key("sensor", title(name) + `<polygon points="${at(41)} ${at(7, 1.57)} ${at(7, -1.57)}" fill="#a3281c" stroke="#3a0f0b" stroke-width="1.5"/>`
+			+ `<circle cx="72" cy="106" r="8" fill="#5a3a1c"/><circle cx="71" cy="105" r="6" fill="#d9a64c"/>`
+			// The needle turns behind the strip's rim.
+			+ `<rect x="12" y="109" width="120" height="3" fill="#84592a"/><rect x="14" y="112" width="116" height="20" fill="#17130f"/>`
+			+ strip(!s.loaded ? "Not loaded" : s.strength === undefined ? "Link is gone" : strength ? strength + " of 15" : "No power", strength ? C.glow : C.dim));
 	},
 	stock(name, item, picture, orders) {
 		const low = item.count < (item.min || 0);
-		return key((picture ? `<image x="40" y="8" width="64" height="64" xlink:href="data:image/png;base64,${picture}"/>` : lines(name, 36))
-			+ text(item.endless ? "∞" : short(item.count), 106, 32, low ? C.bad : C.glow, 700)
-			+ text(orders ? "Order " + short(orders) : picture ? wrap(name, 14, 1)[0] : "", 132, 17, C.dim), low ? "#46271f" : C.ground);
+		return key("stock" + (picture ? "-picture" : "") + (low ? "-low" : ""),
+			(picture ? `<image x="42" y="15" width="60" height="60" xlink:href="data:image/png;base64,${picture}"/>` : title(name))
+			+ flaps(item.endless ? "∞" : short(item.count), low ? C.bad : "#f5e6c0")
+			+ strip(orders ? "Order " + short(orders) : picture ? name : low ? "Low" : "In stock", orders ? C.brass : C.text));
 	},
-	saved: (name, order, sent) => key(lines(name, 36) + `<rect x="18" y="72" width="108" height="38" rx="8" fill="${sent ? "#27402f" : C.brass}"/>`
-		+ text(sent ? "Sent" : "Send", 98, 22, sent ? "#cdf0d5" : "#231a08", 700) + text(wrap(order.address, 15, 1)[0], 134, 17, C.dim)),
-	train(name, t) {
+	saved: (name, order, sent) => key(sent ? "saved-sent" : "saved", title(name) + strip(sent ? "Sent" : order.address, sent ? "#9af07c" : C.text)),
+	/** Like a station's display board, it takes turns showing where to and how far. */
+	train(name, t, flip) {
 		const where = t.derailed ? "Derailed" : t.to ? t.to : t.at ? t.at : t.speed > 0.1 ? "Moving" : "Stopped";
-		const state = { none: "No schedule", done: "Finished", paused: "Paused", pausing: "Pausing", running: "" }[t.schedule]
+		const state = t.signal && t.to ? "At a signal" : { none: "No schedule", done: "Finished", paused: "Paused", pausing: "Pausing" }[t.schedule]
 			|| (t.to ? short(Math.round(t.distance)) + " blocks" : "Running");
-		return key(lines(name, 36) + text(wrap(where, 13, 1)[0], 98, 19, t.derailed ? C.bad : C.dim)
-			+ text(state, 130, 20, t.schedule === "paused" || t.schedule === "pausing" ? C.brass : C.glow));
+		const look = t.derailed ? "off" : t.schedule === "paused" ? "stop" : t.schedule === "pausing" || t.signal ? "wait" : t.schedule === "running" ? "go" : "idle";
+		return key("train-" + look, title(name) + strip(flip || t.derailed ? where : state, t.derailed ? C.bad : flip ? C.text : C.glow));
 	},
 };
 
@@ -86,10 +115,10 @@ function cleanAddress(raw) {
 	try { return new URL(value).origin; } catch { return null; }
 }
 
-async function request(address, token, path, body) {
+async function request(address, token, route, body) {
 	let response;
 	try {
-		response = await fetch(address + path, {
+		response = await fetch(address + route, {
 			method: body ? "POST" : "GET",
 			headers: token ? { Authorization: "Bearer " + token } : {},
 			body: body && JSON.stringify(body),
@@ -122,7 +151,7 @@ class Plugin {
 
 	get linked() { return !!(this.account.address && this.account.token); }
 
-	call(path, body) { return request(this.account.address, this.account.token, path, body); }
+	call(route, body) { return request(this.account.address, this.account.token, route, body); }
 
 	async receive({ event, context, action, payload }) {
 		switch (event) {
@@ -268,7 +297,7 @@ class Plugin {
 		}
 		if (!settings.id) return draw.message("Pick one", "See settings");
 		const thing = this.thing(shown);
-		return thing ? draw[kind](settings.label || thing.name, thing, shown.sent) : draw.message(settings.label || "Gone", settings.label ? "Gone" : "");
+		return thing ? draw[kind](settings.label || thing.name, thing, kind === "train" ? Math.floor(Date.now() / FLIP_MS) % 2 === 1 : shown.sent) : draw.message(settings.label || "Gone", settings.label ? "Gone" : "");
 	}
 
 	thing(shown) {
