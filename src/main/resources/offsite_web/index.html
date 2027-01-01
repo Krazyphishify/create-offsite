@@ -75,21 +75,28 @@ code { color: var(--text); background: var(--slot); padding: 2px 6px; border-rad
 }
 #tools input { order: 1; width: 100%; }
 #tools select { flex: 1; width: 50%; }
-#items { list-style: none; margin: 0; padding: 0; }
-#items li { border-bottom: 1px solid var(--edge); }
-#items button {
+#items, .list { list-style: none; margin: 0; padding: 0; }
+#items li, .list li { border-bottom: 1px solid var(--edge); }
+#items button, .list button, #needs li {
 	width: 100%; min-height: 48px; display: flex; justify-content: space-between; align-items: center; gap: 16px;
 	padding: 8px 2px; background: none; border: 0; text-align: left;
 }
-#items span { overflow-wrap: anywhere; min-width: 0; }
-#items button > span { flex: 1; }
-#items button { gap: 12px; }
+#items span, .list span { overflow-wrap: anywhere; min-width: 0; }
+#items button > span, .list span { flex: 1; }
+#items button, .list button, #needs li { gap: 12px; }
 .icon {
 	flex: none; width: 36px; height: 36px; border-radius: 6px; background: var(--slot) center / 32px no-repeat;
 	display: grid; place-items: center; color: var(--dim); font-weight: 600; image-rendering: auto;
 }
 dialog h2 .icon { width: 48px; height: 48px; background-size: 42px; }
-#itemName { display: flex; align-items: center; gap: 12px; }
+#itemName, #recipeName { display: flex; align-items: center; gap: 12px; }
+.list { margin-top: 12px; }
+.list em { flex: none; font-style: normal; color: var(--dim); font-size: .95rem; }
+.list .yes em { color: var(--glow); }
+#needs .short b { color: var(--bad); }
+#wayPart { margin-bottom: 14px; }
+#wayPart select { width: 100%; min-height: 48px; padding: 0 12px; background: var(--slot); border: 1px solid var(--edge); border-radius: 8px; }
+#make { margin: 0 0 10px; }
 #items em { font-style: normal; color: var(--dim); font-size: .95rem; }
 b { font: 600 1.05rem ui-monospace, monospace; color: var(--glow); font-variant-numeric: tabular-nums; }
 .train, .saved { align-items: center; gap: 12px; padding: 12px 12px 12px 16px; }
@@ -203,6 +210,7 @@ footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; t
 					<input id="search" type="search" placeholder="Search items" aria-label="Search items">
 					<button id="editStock" class="edit" type="button" aria-label="Rename or remove this stock list">•••</button>
 				</div>
+				<button id="make" class="plain" type="button">Order a recipe</button>
 				<p id="stockNote" hidden></p>
 				<ul id="items"></ul>
 				<button id="cart" class="primary" type="button" hidden></button>
@@ -239,8 +247,36 @@ footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; t
 		<button class="plain" type="button" data-close>Close</button>
 	</form></dialog>
 
+	<dialog id="findBox"><form>
+		<h2>Order a recipe</h2>
+		<p>Pick something to make, and its ingredients are sent from this stock list.</p>
+		<input id="find" type="search" placeholder="What do you want to make?" aria-label="What do you want to make?" autocomplete="off">
+		<ul id="found" class="list"></ul>
+		<p id="findNote" role="status" hidden></p>
+		<p class="wrong" role="alert" hidden></p>
+		<button class="plain" type="button" data-close>Close</button>
+	</form></dialog>
+
+	<dialog id="recipeBox"><form>
+		<h2 id="recipeName"></h2>
+		<div id="wayPart"><label for="way">Made by</label><select id="way"></select></div>
+		<p id="oneWay"></p>
+		<ul id="needs" class="list"></ul>
+		<p id="extras" hidden></p>
+		<fieldset id="makePart">
+			<label for="makeAmount">How many? <span id="makeMost"></span></label>
+			<input id="makeAmount" type="number" inputmode="numeric" required>
+			<div class="steps" id="makeSteps"></div>
+			<button class="primary">Choose address</button>
+		</fieldset>
+		<p id="noMake" hidden></p>
+		<p class="wrong" role="alert" hidden></p>
+		<button class="plain" type="button" data-close>Back</button>
+	</form></dialog>
+
 	<dialog id="orderBox"><form>
-		<h2>Your order</h2>
+		<h2 id="orderTitle">Your order</h2>
+		<p id="orderNote" hidden></p>
 		<ul id="lines"></ul>
 		<div class="between"><label for="address">Send to address</label><button id="editPlaces" type="button">Edit list</button></div>
 		<div id="places"></div>
@@ -256,7 +292,7 @@ footer button { background: none; border: 0; min-height: 44px; padding: 0 4px; t
 			</div>
 			<p id="savedNote" role="status" hidden></p>
 		</div>
-		<button class="plain" type="button" data-close>Keep browsing</button>
+		<button id="orderBack" class="plain" type="button" data-close>Keep browsing</button>
 	</form></dialog>
 
 	<dialog id="shareBox"><form>
@@ -552,6 +588,7 @@ function renderStock() {
 	$("cart").hidden = !cart.size;
 	$("cart").textContent = "Review order (" + cart.size + (cart.size === 1 ? " item)" : " items)");
 	const unloaded = stock.unloadedLinks;
+	$("make").hidden = stock.status !== "ok";
 	const note = stock.status === "missing" ? "This stock network no longer has any Stock Links."
 		: stock.status === "locked" ? "Its owner has locked this stock network."
 		: stock.links && unloaded >= stock.links ? "Nothing here is loaded right now, so the stock can't be counted."
@@ -581,8 +618,8 @@ function paintIcon(el, item) {
 	return el;
 }
 
-async function loadIcons() {
-	const missing = [...new Set(stock.items.map(i => i.icon).filter(id => id && !icons.has(id)))];
+async function loadIcons(items = stock.items, repaint = renderStock) {
+	const missing = [...new Set(items.map(i => i.icon).filter(id => id && !icons.has(id)))];
 	for (let i = 0; i < missing.length; i += ICONS_PER_CALL) {
 		const ids = missing.slice(i, i + ICONS_PER_CALL);
 		ids.forEach(id => icons.set(id, null));
@@ -593,9 +630,135 @@ async function loadIcons() {
 			ids.forEach(id => icons.delete(id));
 			return;
 		}
-		renderStock();
+		repaint();
 	}
 }
+
+// Recipes
+
+/** The recipe being ordered, or null while it's an ordinary order. */
+let making = null;
+let findTimer = 0, findNumber = 0;
+
+/** Runs again a few times while some pictures are still being drawn. Each run says whether it needs another. */
+async function untilDrawn(box, number, load) {
+	for (let i = 0; i < 4; i++) {
+		if (await load() || number !== findNumber || !box.open) return;
+		await new Promise(r => setTimeout(r, 1500));
+		if (number !== findNumber || !box.open) return;
+	}
+}
+
+function find() {
+	clearTimeout(findTimer);
+	const query = $("find").value.trim(), number = ++findNumber, box = $("findBox");
+	wrong(box);
+	$("findNote").hidden = true;
+	if (query.length < 2) return $("found").replaceChildren();
+	findTimer = setTimeout(async () => {
+		try {
+			await untilDrawn(box, number, async () => {
+				const { found } = await call("/api/recipes", { id: $("which").value, query });
+				if (number !== findNumber) return true;
+				// What you can make now goes first. Otherwise the server's order is the best match.
+				found.sort((a, b) => b.can - a.can);
+				renderFound(found);
+				loadIcons(found, () => number === findNumber && renderFound(found));
+				return found.every(f => f.icon);
+			});
+		} catch (e) { token ? number === findNumber && wrong(box, e.message) : box.close(); }
+	}, 300);
+}
+
+function renderFound(found) {
+	sync($("found"), found, f => f.key, f => {
+		const row = make("li"), button = make("button");
+		button.type = "button";
+		button.append(make("div", "icon"), make("span"), make("em"));
+		button.onclick = () => openRecipe(f);
+		row.append(button);
+		return row;
+	}, (row, f) => {
+		paintIcon(row.querySelector(".icon"), f);
+		row.querySelector("span").textContent = f.name;
+		row.querySelector("em").textContent = f.can ? "Can make" : "Missing items";
+		row.classList.toggle("yes", f.can);
+	});
+	$("findNote").textContent = found.length ? "" : "Nothing you can make matches that.";
+	$("findNote").hidden = found.length > 0;
+}
+
+async function openRecipe(item) {
+	const box = $("recipeBox"), id = $("which").value, turn = ++findNumber;
+	let ways;
+	wrong($("findBox"));
+	try { ({ ways } = await call("/api/recipe", { id, key: item.key })); }
+	catch (e) { return token ? wrong($("findBox"), e.message) : $("findBox").close(); }
+	if (turn !== findNumber || !$("findBox").open) return;
+	if (!ways.length) return wrong($("findBox"), "That recipe is gone.");
+	// Start with one there is enough for.
+	ways.sort((a, b) => (b.most > 0) - (a.most > 0));
+	const amount = $("makeAmount");
+	const way = () => ways[$("way").selectedIndex];
+	const times = () => Math.max(1, Math.min(way().most || 1, Math.ceil((amount.valueAsNumber || 0) / way().makes)));
+	const paint = () => {
+		$("recipeName").replaceChildren(icon(item), make("span", "", item.name));
+		$("needs").replaceChildren(...way().needs.map(n => {
+			const need = n.per * times(), row = make("li", n.have < need ? "short" : "");
+			row.append(icon(n), make("span", "", n.name + (n.choice ? " or similar" : "")),
+				make("b", "", amountText(need) + " / " + amountText(n.have)));
+			return row;
+		}));
+	};
+	const pick = () => {
+		const w = way(), most = w.most * w.makes;
+		const set = n => { amount.value = Math.max(1, Math.min(w.most, Math.ceil(n / w.makes))) * w.makes; paint(); };
+		$("extras").textContent = w.extras.length ? "It also needs " + w.extras.join(" and ") + ", which can't be sent." : "";
+		$("extras").hidden = !w.extras.length;
+		$("makePart").hidden = $("makePart").disabled = !w.most;
+		$("noMake").hidden = w.most > 0;
+		$("noMake").textContent = "There isn't enough in stock for this.";
+		$("makeMost").textContent = "Up to " + number.format(most) + (w.makes > 1 ? ", " + w.makes + " at a time." : ".");
+		amount.min = 1;
+		amount.max = most || 1;
+		$("makeSteps").replaceChildren(...[["−" + w.makes, -1], ["+" + w.makes, 1], ["+" + w.makes * 10, 10], ["All", w.most]].map(([text, by]) => {
+			const button = make("button", "", text);
+			button.type = "button";
+			button.onclick = () => set((by > 1 && times() === 1 ? by : times() + by) * w.makes);
+			return button;
+		}));
+		amount.onchange = () => set(amount.valueAsNumber || 1);
+		set(w.makes);
+	};
+	const amountText = n => n >= 1e9 ? "∞" : number.format(n);
+	$("way").replaceChildren(...ways.map((w, i) => new Option(w.kind + (ways.filter(o => o.kind === w.kind).length > 1 ? " with " + w.needs.map(n => n.name).join(", ") : "")
+		+ (w.most ? "" : " (missing items)"), i)));
+	$("way").onchange = pick;
+	$("wayPart").hidden = ways.length < 2;
+	$("oneWay").hidden = ways.length > 1;
+	$("oneWay").textContent = "Made by: " + ways[0].kind.toLowerCase();
+	$("makePart").parentElement.onsubmit = event => {
+		event.preventDefault();
+		if (!way().most) return;
+		amount.onchange();
+		making = { recipe: way().id, grid: way().grid, times: times(), name: item.name, count: times() * way().makes, stock: id,
+			lines: way().needs.map(n => ({ name: n.name + (n.choice ? " or similar" : ""), icon: n.icon, count: n.per * times() })) };
+		openOrder();
+	};
+	pick();
+	openForm(box);
+	untilDrawn(box, turn, async () => {
+		const fresh = (await call("/api/recipe", { id, key: item.key })).ways;
+		if (turn !== findNumber) return true;
+		const all = new Map(fresh.flatMap(w => w.needs).map(n => [n.name, n.icon]));
+		ways.forEach(w => w.needs.forEach(n => n.icon ??= all.get(n.name)));
+		loadIcons([item, ...ways.flatMap(w => w.needs)], () => turn === findNumber && paint());
+		return ways.every(w => w.needs.every(n => n.icon));
+	}).catch(() => {});
+}
+$("make").onclick = () => { openForm($("findBox")); find(); };
+$("find").oninput = find;
+$("findBox").querySelector("form").onsubmit = event => { event.preventDefault(); $("find").blur(); };
 
 // Ordering
 
@@ -650,6 +813,11 @@ function addresses() {
 }
 
 function renderLines() {
+	if (making) return $("lines").replaceChildren(...making.lines.map(line => {
+		const row = make("li");
+		row.append(icon(line), make("span", "", line.name), make("b", "", number.format(line.count)));
+		return row;
+	}));
 	const cart = cartNow();
 	$("lines").replaceChildren(...[...cart].map(([key, line]) => {
 		const row = make("li"), remove = make("button", "", "✕");
@@ -689,7 +857,13 @@ function done(message) {
 	doneTimer = setTimeout(() => $("done").hidden = true, 6000);
 }
 
-$("cart").onclick = () => {
+$("cart").onclick = () => { making = null; openOrder(); };
+
+function openOrder() {
+	$("orderTitle").textContent = making ? "Ingredients for " + number.format(making.count) + " × " + making.name : "Your order";
+	$("orderNote").hidden = !making;
+	$("orderNote").textContent = making?.grid ? "This sends the ingredients. To have it crafted, send them to a Re-Packager that feeds your Mechanical Crafters." : "This sends the ingredients to the address you pick.";
+	$("orderBack").textContent = making ? "Back" : "Keep browsing";
 	const known = addresses();
 	renderLines();
 	$("addresses").replaceChildren(...known.map(a => new Option(a, a)));
@@ -697,18 +871,24 @@ $("cart").onclick = () => {
 	removingPlaces = false;
 	renderPlaces();
 	$("savedNote").hidden = true;
-	$("orderBox").querySelector(".extra").hidden = !!openList()?.from;
+	$("orderBox").querySelector(".extra").hidden = !!making || !!openList()?.from;
 	openForm($("orderBox"));
-};
+}
 $("orderBox").querySelector("form").onsubmit = event => {
 	event.preventDefault();
 	const cart = cartNow(), address = $("address").value.trim();
 	submitting($("orderBox"), async () => {
-		await call("/api/order", { id: $("which").value, address, items: [...cart].map(([key, l]) => ({ key, count: l.count })) });
-		cart.clear();
+		if (making) {
+			await call("/api/recipe/order", { id: making.stock, recipe: making.recipe, times: making.times, address });
+			$("recipeBox").close();
+			$("findBox").close();
+		} else {
+			await call("/api/order", { id: $("which").value, address, items: [...cart].map(([key, l]) => ({ key, count: l.count })) });
+			cart.clear();
+		}
 		try { localStorage.setItem("addresses", JSON.stringify([address, ...addresses().filter(a => a !== address)].slice(0, 10))); } catch {}
 		renderStock();
-		done("Order sent to " + address + ".");
+		done((making ? "Ingredients for " + making.name : "Order") + " sent to " + address + ".");
 		scrollTo(0, 0);
 		// Create's own count needs a couple of ticks to settle.
 		setTimeout(refresh, 400);

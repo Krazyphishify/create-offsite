@@ -13,6 +13,7 @@ import net.neoforged.fml.config.ModConfig;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.TagsUpdatedEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
@@ -88,6 +89,12 @@ public class Offsite {
 	public void onLevelLoad(LevelEvent.Load event) {
 		if (service != null && event.getLevel() instanceof ServerLevel level)
 			service.attachSwitches(level);
+	}
+
+	@SubscribeEvent
+	public void onReload(TagsUpdatedEvent event) {
+		if (service != null && event.getUpdateCause() == TagsUpdatedEvent.UpdateCause.SERVER_DATA_LOAD)
+			service.forgetRecipes();
 	}
 
 	@SubscribeEvent

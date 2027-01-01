@@ -11,6 +11,7 @@ Control your [Create](https://modrinth.com/mod/create) factory from your real ph
 - **Orders:** pick items on your phone and have them packaged and sent to an address.
 - **Saved orders:** keep an order and send it again with one tap.
 - **Trains:** see where your trains are and where they are headed, and pause or resume their schedules.
+- **Recipes:** pick something to make and order its ingredients, without JEI or a Stock Keeper.
 - **Sharing:** let friends use your setup from their own phones.
 
 Early version: it has automated tests, but little real-world play yet. Back up your world first.
@@ -58,6 +59,15 @@ Good to know:
 - One order can hold 9 different items and up to 100 packages.
 - You see the trains you assembled yourself. A paused train finishes its trip first and waits at that station; it never stops between stations.
 - Machines in unloaded chunks don't run, and their stock can't be counted. Use a chunk loader for anything you want to reach while nobody is nearby.
+
+## Recipes
+
+Tap **Order a recipe** in the Stock tab, search for what you want to make, and pick an amount and an address.
+
+- It covers crafting, smelting, stonecutting and Create's machines. Recipes that only have a chance to work aren't listed, and neither are sequenced assembly or other mods' own machines.
+- Crafting orders carry the pattern, just like recipes ordered at a Stock Keeper. Send them to a Re-Packager, and have its packages unpacked into your Mechanical Crafters.
+- Only items are sent. Fluids and heat are listed, but you have to supply them.
+- It doesn't craft missing ingredients for you.
 
 ## Sharing
 

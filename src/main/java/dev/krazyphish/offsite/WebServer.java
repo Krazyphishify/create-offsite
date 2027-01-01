@@ -28,6 +28,7 @@ import com.mojang.authlib.GameProfile;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
+import net.minecraft.resources.ResourceLocation;
 import dev.krazyphish.offsite.OffsiteService.OrderLine;
 import dev.krazyphish.offsite.OffsiteService.OrderResult;
 
@@ -286,6 +287,29 @@ public class WebServer {
 				checkSent(onServer(() -> service.order(player.getId(), id, lines, address)));
 				return new JsonObject();
 			}
+			case "/api/recipes" -> {
+				JsonObject body = body(exchange);
+				UUID id = uuid(body, "id");
+				String query = string(body, "query");
+				return stockAnswer(onServer(() -> service.findRecipes(player.getId(), id, query)));
+			}
+			case "/api/recipe" -> {
+				JsonObject body = body(exchange);
+				UUID id = uuid(body, "id");
+				String key = string(body, "key");
+				return stockAnswer(onServer(() -> service.recipe(player.getId(), id, key)));
+			}
+			case "/api/recipe/order" -> {
+				JsonObject body = body(exchange);
+				UUID id = uuid(body, "id");
+				ResourceLocation recipe = ResourceLocation.tryParse(string(body, "recipe"));
+				if (recipe == null)
+					throw new HttpError(400, "That isn't a recipe");
+				int times = wholeNumber(body, "times");
+				String address = string(body, "address");
+				checkSent(onServer(() -> service.orderRecipe(player.getId(), id, recipe, times, address)));
+				return new JsonObject();
+			}
 			case "/api/unlink" -> {
 				body(exchange);
 				onServer(() -> {
@@ -313,6 +337,12 @@ public class WebServer {
 			Offsite.LOGGER.error("Phone request failed", e.getCause());
 			throw new HttpError(500, "Something broke. The server log has details.");
 		}
+	}
+
+	private static JsonObject stockAnswer(JsonObject answer) throws HttpError {
+		if (answer == null)
+			throw new HttpError(404, "That stock list is gone or locked");
+		return answer;
 	}
 
 	private static void checkSent(OrderResult result) throws HttpError {

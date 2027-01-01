@@ -26,7 +26,9 @@ import com.simibubi.create.content.logistics.packagerLink.LogisticallyLinkedBeha
 import com.simibubi.create.content.logistics.packagerLink.LogisticallyLinkedBehaviour.RequestType;
 import com.simibubi.create.content.logistics.packagerLink.LogisticsManager;
 import com.simibubi.create.content.logistics.packagerLink.LogisticsNetwork;
+import com.simibubi.create.content.logistics.stockTicker.PackageOrder;
 import com.simibubi.create.content.logistics.stockTicker.PackageOrderWithCrafts;
+import com.simibubi.create.content.logistics.stockTicker.PackageOrderWithCrafts.CraftingEntry;
 import com.simibubi.create.content.redstone.link.IRedstoneLinkable;
 import com.simibubi.create.content.redstone.link.LinkBehaviour;
 import com.simibubi.create.content.redstone.link.RedstoneLinkBlockEntity;
@@ -47,6 +49,7 @@ import net.minecraft.core.GlobalPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -88,6 +91,8 @@ public class OffsiteService {
 
 	public static final int MAX_ADDRESSES = 200;
 	public static final int MAX_SHARES = 50;
+	public static final int MAX_FOUND_RECIPES = 40;
+	public static final int MAX_WAYS = 20;
 	/** Per stock list. */
 	public static final int MAX_SAVED_ORDERS = 50;
 
@@ -105,6 +110,8 @@ public class OffsiteService {
 	public record OrderLine(String key, int count) {}
 
 	public final MinecraftServer server;
+	/** Null until someone looks for one. */
+	private Recipes recipes;
 	public final Pairing<GameProfile> pairing = new Pairing<>(System::currentTimeMillis);
 	public final Icons<ItemStack> icons;
 	/** Replaceable for tests. */
@@ -957,7 +964,137 @@ public class OffsiteService {
 			> MAX_ORDER_PACKAGES;
 	}
 
+	// Recipes
+
+	/** Read again after the recipes or tags change. */
+	public void forgetRecipes() {
+		recipes = null;
+	}
+
+	private Recipes recipes() {
+		if (recipes == null)
+			recipes = new Recipes(server.getRecipeManager().getRecipes(), server.registryAccess());
+		return recipes;
+	}
+
+	/** What's in a stock list this player may order from. Empty if it's gone or locked. */
+	private Optional<List<BigItemStack>> orderable(UUID viewer, UUID id) {
+		return usableStock(viewer, id)
+			.filter(s -> {
+				LogisticsNetwork network = Create.LOGISTICS.logisticsNetworks.get(s.network());
+				return network != null && !lockedFor(s.owner(), network);
+			}).map(s -> LogisticsManager.getSummaryOfNetwork(s.network(), true).getStacks());
+	}
+
+	/** The most times this can be made in one order. */
+	private static int mostTimes(Recipes.Entry entry, List<List<BigItemStack>> options) {
+		int can = 0;
+		int cannot = MAX_ORDER_PACKAGES * PackageItem.SLOTS * 64 + 1;
+		while (cannot - can > 1) {
+			int times = (can + cannot) / 2;
+			Recipes.Plan plan = Recipes.plan(entry, options, times);
+			if (plan != null && fits(plan))
+				can = times;
+			else
+				cannot = times;
+		}
+		return can;
+	}
+
+	private static boolean fits(Recipes.Plan plan) {
+		return plan.items().size() <= MAX_ORDER_LINES && !isTooBig(plan.items());
+	}
+
+	/** Things to make with this in their name. Null if the stock list is gone or locked. */
+	public JsonObject findRecipes(UUID viewer, UUID id, String query) {
+		Optional<List<BigItemStack>> stock = orderable(viewer, id);
+		if (stock.isEmpty())
+			return null;
+		JsonArray found = new JsonArray();
+		if (!query.isBlank())
+			for (List<Recipes.Entry> ways : recipes().search(query.strip(), MAX_FOUND_RECIPES)) {
+				JsonObject json = new JsonObject();
+				json.addProperty("key", ways.get(0).key());
+				addItem(json, viewer, ways.get(0).result());
+				json.addProperty("can", ways.stream().limit(MAX_WAYS)
+					.anyMatch(w -> {
+						Recipes.Plan plan = Recipes.plan(w, Recipes.options(w, stock.get()), 1);
+						return plan != null && fits(plan);
+					}));
+				found.add(json);
+			}
+		JsonObject json = new JsonObject();
+		json.add("found", found);
+		return json;
+	}
+
+	/** Every way to make one thing, and what it takes. Null if the stock list is gone or locked. */
+	public JsonObject recipe(UUID viewer, UUID id, String key) {
+		Optional<List<BigItemStack>> stock = orderable(viewer, id);
+		if (stock.isEmpty())
+			return null;
+		JsonArray ways = new JsonArray();
+		for (Recipes.Entry way : recipes().making(key).stream().limit(MAX_WAYS).toList()) {
+			List<List<BigItemStack>> options = Recipes.options(way, stock.get());
+			JsonObject json = new JsonObject();
+			json.addProperty("id", way.id().toString());
+			json.addProperty("kind", way.kind());
+			json.addProperty("makes", way.result().getCount());
+			json.addProperty("grid", way.slots() != null);
+			json.addProperty("most", mostTimes(way, options));
+			JsonArray extras = new JsonArray();
+			way.extras().forEach(extras::add);
+			json.add("extras", extras);
+			JsonArray needs = new JsonArray();
+			for (int i = 0; i < options.size(); i++) {
+				List<BigItemStack> option = options.get(i);
+				JsonObject need = new JsonObject();
+				ItemStack[] any = way.needs().get(i).ingredient().getItems();
+				addItem(need, viewer, option.isEmpty() ? any[0] : option.get(0).stack);
+				need.addProperty("per", way.needs().get(i).per());
+				need.addProperty("have", option.stream().mapToLong(o -> o.count).sum());
+				need.addProperty("choice", any.length > 1);
+				needs.add(need);
+			}
+			json.add("needs", needs);
+			ways.add(json);
+		}
+		JsonObject json = new JsonObject();
+		json.add("ways", ways);
+		return json;
+	}
+
+	private void addItem(JsonObject json, UUID viewer, ItemStack item) {
+		json.addProperty("name", item.getHoverName().getString());
+		String icon = iconId(item);
+		if (icons.want(viewer, icon, item.copyWithCount(1)))
+			json.addProperty("icon", icon);
+	}
+
+	/** Orders what it takes to make this so many times. */
+	public OrderResult orderRecipe(UUID player, UUID id, ResourceLocation recipe, int times, String rawAddress) {
+		String address = rawAddress.strip();
+		if (!isAddress(address) || times < 1)
+			return OrderResult.BAD_ORDER;
+		Optional<StockView> found = usableStock(player, id);
+		Optional<Recipes.Entry> entry = recipes().get(recipe);
+		if (found.isEmpty() || entry.isEmpty())
+			return OrderResult.GONE;
+		UUID network = found.get().network();
+		if (lockedFor(found.get().owner(), Create.LOGISTICS.logisticsNetworks.get(network)))
+			return OrderResult.LOCKED;
+		Recipes.Plan plan = Recipes.plan(entry.get(),
+			Recipes.options(entry.get(), LogisticsManager.getSummaryOfNetwork(network, true).getStacks()), times);
+		if (plan == null)
+			return OrderResult.NOT_ENOUGH;
+		return fits(plan) ? send(network, plan.items(), plan.crafts(), address) : OrderResult.TOO_BIG;
+	}
+
 	private static OrderResult send(UUID network, List<OrderItem> items, String address) {
+		return send(network, items, List.of(), address);
+	}
+
+	private static OrderResult send(UUID network, List<OrderItem> items, List<CraftingEntry> crafts, String address) {
 		InventorySummary available = LogisticsManager.getSummaryOfNetwork(network, true);
 		if (items.stream().anyMatch(i -> i.count() > available.getCountOf(i.item())))
 			return OrderResult.NOT_ENOUGH;
@@ -966,7 +1103,8 @@ public class OffsiteService {
 
 		// The same steps as LogisticsManager.broadcastPackageRequest, stopping if the packagers can't cover it.
 		List<BigItemStack> wanted = items.stream().map(i -> new BigItemStack(i.item().copy(), i.count())).toList();
-		var requests = LogisticsManager.findPackagersForRequest(network, PackageOrderWithCrafts.simple(wanted), null, address);
+		var requests = LogisticsManager.findPackagersForRequest(network,
+			new PackageOrderWithCrafts(new PackageOrder(wanted), crafts), null, address);
 		if (requests.values().stream().mapToInt(PackagingRequest::getCount).sum() < items.stream().mapToInt(OrderItem::count).sum())
 			return OrderResult.NOT_ENOUGH;
 		if (requests.keySet().stream().anyMatch(p -> p.isTooBusyFor(RequestType.PLAYER)))

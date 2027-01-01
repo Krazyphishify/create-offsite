@@ -1,5 +1,17 @@
 package dev.krazyphish.offsite.gametest;
 
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.CraftingBookCategory;
+import net.minecraft.world.item.crafting.ShapelessRecipe;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.core.NonNullList;
+import dev.krazyphish.offsite.Recipes;
+import com.simibubi.create.content.logistics.stockTicker.PackageOrderWithCrafts;
+import com.simibubi.create.content.logistics.packager.repackager.PackageRepackageHelper;
+import net.minecraft.resources.ResourceLocation;
+import java.util.Map;
+import java.util.HashMap;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -942,6 +954,147 @@ public class OffsiteGameTests {
 			.thenSucceed();
 	}
 
+	private static JsonObject way(UUID owner, UUID stock, Item item, String recipe) {
+		String key = null;
+		for (var f : Offsite.service().findRecipes(owner, stock, new ItemStack(item).getHoverName().getString()).getAsJsonArray("found"))
+			if (f.getAsJsonObject().get("name").getAsString().equals(new ItemStack(item).getHoverName().getString()))
+				key = f.getAsJsonObject().get("key").getAsString();
+		if (key != null)
+			for (var w : Offsite.service().recipe(owner, stock, key).getAsJsonArray("ways"))
+				if (w.getAsJsonObject().get("id").getAsString().equals(recipe))
+					return w.getAsJsonObject();
+		return null;
+	}
+
+	/** What Mechanical Crafters would make of the packages waiting here, once a Re-Packager has sorted them. */
+	private static Map<Item, Integer> crafted(GameTestHelper t) {
+		PackagerBlockEntity packager = t.getBlockEntity(STOCK_LINK.below());
+		List<ItemStack> boxes = new ArrayList<>(List.of(packager.heldBox));
+		packager.queuedExitingPackages.forEach(b -> boxes.add(b.stack));
+		packager.queuedExitingPackages.clear();
+		packager.heldBox = ItemStack.EMPTY;
+		PackageRepackageHelper helper = new PackageRepackageHelper();
+		int complete = -1;
+		for (ItemStack box : boxes) {
+			// Order numbers can be anything but -1, negative ones included.
+			int order = helper.addPackageFragment(box);
+			if (order != -1)
+				complete = order;
+		}
+		Map<Item, Integer> made = new HashMap<>();
+		for (BigItemStack box : helper.repack(complete, t.getLevel().random)) {
+			var order = PackageItem.getOrderContext(box.stack);
+			t.assertTrue(PackageOrderWithCrafts.hasCraftingInformation(order), "every package is one craft");
+			var grid = CraftingInput.of(3, 3, order.getCraftingInformation().stream().map(s -> s.stack).toList());
+			ItemStack result = t.getLevel().getRecipeManager().getRecipeFor(RecipeType.CRAFTING, grid, t.getLevel()).orElseThrow()
+				.value().assemble(grid, t.getLevel().registryAccess());
+			made.merge(result.getItem(), result.getCount() * box.count, Integer::sum);
+		}
+		return made;
+	}
+
+	@GameTest(template = "empty")
+	public static void oneItemIsNeverCountedTwice(GameTestHelper t) {
+		// Any planks, and oak planks: the picky one has to get the oak.
+		var recipe = new ShapelessRecipe("", CraftingBookCategory.MISC, new ItemStack(Items.STICK),
+			NonNullList.of(Ingredient.EMPTY, Ingredient.of(ItemTags.PLANKS), Ingredient.of(Items.OAK_PLANKS)));
+		ResourceLocation id = ResourceLocation.withDefaultNamespace("test");
+		var entry = new Recipes(List.of(new RecipeHolder<>(id, recipe)), t.getLevel().registryAccess()).get(id).orElseThrow();
+		BigItemStack oak = new BigItemStack(new ItemStack(Items.OAK_PLANKS), 3);
+		BigItemStack birch = new BigItemStack(new ItemStack(Items.BIRCH_PLANKS), 2);
+		t.assertTrue(Recipes.plan(entry, Recipes.options(entry, List.of(oak)), 2) == null, "3 oak can't be 4");
+		t.assertTrue(Recipes.plan(entry, Recipes.options(entry, List.of(oak)), 1) != null, "but they can be 2");
+		t.assertTrue(Recipes.plan(entry, Recipes.options(entry, List.of(birch)), 1) == null, "birch isn't oak");
+		var plan = Recipes.plan(entry, Recipes.options(entry, List.of(oak, birch)), 2);
+		t.assertTrue(plan != null, "oak and birch");
+		same(t, 4, plan.items().stream().mapToInt(OffsiteData.OrderItem::count).sum(), "sent");
+		t.succeed();
+	}
+
+	@GameTest(template = "empty", timeoutTicks = 200)
+	public static void recipesSendTheirIngredients(GameTestHelper t) {
+		UUID owner = UUID.randomUUID();
+		warehouse(t);
+		BarrelBlockEntity barrel = t.getBlockEntity(STOCK_LINK.below(2));
+		barrel.clearContent();
+		barrel.setItem(0, new ItemStack(Items.OAK_PLANKS, 20));
+		barrel.setItem(1, new ItemStack(Items.BIRCH_PLANKS, 7));
+		barrel.setItem(2, new ItemStack(Items.STICK, 64));
+		barrel.setItem(3, new ItemStack(Items.COPPER_INGOT, 5));
+		barrel.setItem(4, new ItemStack(Items.FLINT, 3));
+		barrel.setItem(5, new ItemStack(Items.IRON_INGOT, 2));
+		barrel.setItem(6, new ItemStack(Items.GRAVEL, 9));
+		ResourceLocation pickaxe = ResourceLocation.withDefaultNamespace("wooden_pickaxe");
+		t.startSequence().thenIdle(30)
+			.thenExecute(() -> {
+				add(t, owner, STOCK_LINK);
+				OffsiteService service = Offsite.service();
+				UUID stock = firstId(owner, "stocks");
+
+				t.assertTrue(service.findRecipes(UUID.randomUUID(), stock, "chest") == null, "stranger searches");
+				t.assertTrue(service.recipe(UUID.randomUUID(), stock, "x") == null, "stranger looks");
+				same(t, 0, service.findRecipes(owner, stock, " ").getAsJsonArray("found").size(), "nothing typed");
+				var found = service.findRecipes(owner, stock, " CHEST").getAsJsonArray("found");
+				same(t, "Chest", found.get(0).getAsJsonObject().get("name").getAsString(), "best match first");
+				t.assertTrue(found.get(0).getAsJsonObject().get("can").getAsBoolean(), "can make a chest");
+				t.assertFalse(service.findRecipes(owner, stock, "ender chest").getAsJsonArray("found").get(0).getAsJsonObject().get("can").getAsBoolean(), "but no ender chest");
+
+				JsonObject way = way(owner, stock, Items.WOODEN_PICKAXE, "minecraft:wooden_pickaxe");
+				same(t, "Crafting", way.get("kind").getAsString(), "kind");
+				same(t, 9, way.get("most").getAsInt(), "27 planks make 9");
+				t.assertTrue(way.get("grid").getAsBoolean(), "made on a grid");
+				same(t, 2, way.getAsJsonArray("needs").size(), "planks and sticks");
+				JsonObject planks = way.getAsJsonArray("needs").get(0).getAsJsonObject();
+				same(t, "3 of 27 Oak Planks", planks.get("per").getAsInt() + " of " + planks.get("have").getAsInt() + " " + planks.get("name").getAsString(), "planks");
+				t.assertTrue(planks.get("choice").getAsBoolean(), "any planks");
+
+				JsonObject brass = way(owner, stock, AllItems.BRASS_INGOT.get(), "create:mixing/brass_ingot");
+				same(t, "Mixing", brass.get("kind").getAsString(), "machine recipes too");
+				same(t, "a heated Blaze Burner", brass.getAsJsonArray("extras").get(0).getAsString(), "heat");
+				same(t, 0, brass.get("most").getAsInt(), "no zinc");
+				t.assertFalse(brass.get("grid").getAsBoolean(), "not made on a grid");
+				t.assertTrue(way(owner, stock, Items.FLINT, "create:milling/gravel") != null, "gravel always mills to flint");
+				t.assertTrue(way(owner, stock, Items.CLAY_BALL, "create:splashing/sand") == null, "a lucky drop isn't a recipe");
+
+				same(t, OrderResult.GONE, service.orderRecipe(UUID.randomUUID(), stock, pickaxe, 1, "Home"), "stranger");
+				same(t, OrderResult.GONE, service.orderRecipe(owner, stock, ResourceLocation.withDefaultNamespace("nope"), 1, "Home"), "no such recipe");
+				same(t, OrderResult.BAD_ORDER, service.orderRecipe(owner, stock, pickaxe, 0, "Home"), "none");
+				same(t, OrderResult.BAD_ORDER, service.orderRecipe(owner, stock, pickaxe, 1, " "), "no address");
+				same(t, OrderResult.NOT_ENOUGH, service.orderRecipe(owner, stock, pickaxe, 10, "Home"), "one too many");
+				same(t, OrderResult.NOT_ENOUGH, service.orderRecipe(owner, stock, pickaxe, Integer.MAX_VALUE, "Home"), "silly amount");
+				LogisticsNetwork network = network(t);
+				network.locked = true;
+				network.owner = UUID.randomUUID();
+				same(t, OrderResult.LOCKED, service.orderRecipe(owner, stock, pickaxe, 1, "Home"), "locked");
+				t.assertTrue(service.findRecipes(owner, stock, "chest") == null, "locked search");
+				network.locked = false;
+				same(t, 27, barrel.countItem(Items.OAK_PLANKS) + barrel.countItem(Items.BIRCH_PLANKS), "refused orders take nothing");
+
+				same(t, OrderResult.SENT, service.orderRecipe(owner, stock, pickaxe, 8, "Home"), "8 pickaxes");
+				same(t, 3, barrel.countItem(Items.OAK_PLANKS) + barrel.countItem(Items.BIRCH_PLANKS), "planks left");
+				same(t, 48, barrel.countItem(Items.STICK), "sticks left");
+				same(t, "Home", PackageItem.getAddress(t.<PackagerBlockEntity>getBlockEntity(STOCK_LINK.below()).heldBox), "address");
+				same(t, Map.of(Items.WOODEN_PICKAXE, 8), crafted(t), "crafts, one of them from mixed planks");
+			})
+			.thenIdle(5)
+			.thenExecute(() -> {
+				OffsiteService service = Offsite.service();
+				UUID stock = firstId(owner, "stocks");
+				// One row high, one column wide, and without a shape.
+				same(t, OrderResult.SENT, service.orderRecipe(owner, stock, ResourceLocation.withDefaultNamespace("birch_pressure_plate"), 1, "Home"), "row");
+				same(t, Map.of(Items.BIRCH_PRESSURE_PLATE, 1), crafted(t), "row made");
+				same(t, OrderResult.SENT, service.orderRecipe(owner, stock, ResourceLocation.withDefaultNamespace("lightning_rod"), 1, "Home"), "column");
+				same(t, Map.of(Items.LIGHTNING_ROD, 1), crafted(t), "column made");
+				same(t, OrderResult.SENT, service.orderRecipe(owner, stock, ResourceLocation.withDefaultNamespace("flint_and_steel"), 2, "Home"), "no shape");
+				same(t, Map.of(Items.FLINT_AND_STEEL, 2), crafted(t), "no shape made");
+				same(t, OrderResult.SENT, service.orderRecipe(owner, stock, ResourceLocation.parse("create:milling/gravel"), 9, "Mill"), "machine recipe");
+				PackagerBlockEntity packager = t.getBlockEntity(STOCK_LINK.below());
+				t.assertFalse(PackageOrderWithCrafts.hasCraftingInformation(PackageItem.getOrderContext(packager.heldBox)), "has no crafting pattern");
+				same(t, 0, barrel.countItem(Items.GRAVEL), "gravel sent");
+			})
+			.thenSucceed();
+	}
+
 	private static String key(UUID owner, String name) {
 		for (var item : Offsite.service().stock(owner, firstId(owner, "stocks")).getAsJsonArray("items"))
 			if (item.getAsJsonObject().get("name").getAsString().equals(name))
@@ -1197,6 +1350,12 @@ public class OffsiteGameTests {
 		status(200, http("/api/push/off", token, "{}"), "push off");
 		if (!http("/api/state", token, null).body().contains("\"on\":false,\"address\""))
 			throw new IllegalStateException("push should be off");
+		String nowhere = "{\"id\":\"" + UUID.randomUUID() + "\",\"query\":\"chest\",\"key\":\"x\",\"address\":\"Home\",\"times\":1,\"recipe\":\"";
+		status(404, http("/api/recipes", token, nowhere + "a\"}"), "recipes of no list");
+		status(404, http("/api/recipe", token, nowhere + "a\"}"), "recipe of no list");
+		status(404, http("/api/recipe/order", token, nowhere + "minecraft:chest\"}"), "order from no list");
+		status(400, http("/api/recipe/order", token, nowhere + "Not A Recipe\"}"), "bad recipe name");
+		status(401, http("/api/recipes", null, nowhere + "a\"}"), "recipes without a phone");
 		status(404, http("/api/share", token, "{\"player\":\"" + UUID.randomUUID() + "\",\"on\":true}"), "share with a stranger");
 		status(400, http("/api/share", token, "{\"player\":\"" + UUID.randomUUID() + "\"}"), "share or not?");
 		status(200, http("/api/share/leave", token, "{\"player\":\"" + UUID.randomUUID() + "\"}"), "leave nothing");
