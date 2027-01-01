@@ -80,6 +80,20 @@ Tap **Sharing** at the bottom of the page and pick a player. They have to be onl
 - It only goes one way, and it isn't passed on: their friends don't see your things.
 - Either of you can end it at any time.
 
+## Stream Deck
+
+There's a plugin for Elgato's Stream Deck, for the Stream Deck app 7.1 or newer on Windows and Mac. [Download it](https://github.com/Krazyphishify/create-offsite/raw/main/streamdeck/create-offsite.streamDeckPlugin) and double-click the file to install.
+
+Drag a **Create: Off-Site** action onto a key, then enter the same address you use on your phone and a code from your Off-Site Link. You only link once. The keys are:
+
+- **Switch:** shows if it's on. Pressing it flips it, or always turns it on or off.
+- **Sensor:** shows the signal strength.
+- **Stock:** shows how many of an item you have, and turns red below your low-stock warning. It can order more when pressed.
+- **Saved Order:** sends it.
+- **Train:** shows where it's going, and pauses or resumes its schedule.
+
+To work on it, run `node --test streamdeck/test/*.test.js`, and package it with `npx @elgato/cli pack streamdeck/com.krazyphish.offsite.sdPlugin`.
+
 ## Settings
 
 In `config/offsite-common.toml`:

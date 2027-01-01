@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Off-Site</title>
+<style>
+	* { box-sizing: border-box; }
+	[hidden] { display: none !important; }
+	body { margin: 0; padding: 8px 12px 16px; background: #2d2d2d; color: #d8d8d8; font: 12px/1.45 "Segoe UI", system-ui, sans-serif; }
+	label { display: block; margin: 10px 0 4px; color: #b0b0b0; }
+	input, select, button { width: 100%; min-height: 30px; padding: 4px 8px; font: inherit; color: #eee; background: #3d3d3d; border: 1px solid #555; border-radius: 4px; }
+	button { margin-top: 12px; cursor: pointer; }
+	button.primary { background: #d8a343; border-color: #d8a343; color: #231a08; font-weight: 600; }
+	:focus-visible { outline: 2px solid #d8a343; outline-offset: 1px; }
+	p { margin: 8px 0; color: #b0b0b0; }
+	#error { color: #ff9f90; }
+	hr { border: 0; border-top: 1px solid #444; margin: 16px 0 8px; }
+</style>
+</head>
+<body>
+	<p id="error" role="alert" hidden></p>
+
+	<form id="link" hidden>
+		<label for="address">Off-Site address</label>
+		<input id="address" placeholder="Same address as on your phone" autocomplete="off" spellcheck="false" required>
+		<label for="code">Code</label>
+		<input id="code" placeholder="ABCD-2345" maxlength="12" autocomplete="off" spellcheck="false" required>
+		<p>In Minecraft, right-click with an Off-Site Link to get a code. You only need to do this once.</p>
+		<button class="primary">Link this Stream Deck</button>
+	</form>
+
+	<div id="settings" hidden>
+		<div data-for="switch sensor saved train"><label for="id" id="idLabel"></label><select id="id"></select></div>
+		<div data-for="stock">
+			<label for="stock">Stock list</label><select id="stock"></select>
+			<label for="item">Item</label><input id="item" list="items" placeholder="Type to search" autocomplete="off"><datalist id="items"></datalist>
+			<p id="itemNote" hidden>Pick an item from the list.</p>
+		</div>
+		<div data-for="switch"><label for="press">When pressed</label>
+			<select id="press"><option value="">Flip it</option><option value="on">Turn it on</option><option value="off">Turn it off</option></select></div>
+		<label for="label">Name on the key</label><input id="label" maxlength="40" placeholder="Same as in Off-Site" autocomplete="off">
+		<div data-for="stock">
+			<label for="amount">Order this many when pressed</label><input id="amount" type="number" min="1" step="1" placeholder="Only show the count">
+			<label for="to">Send to address</label><input id="to" list="addresses" maxlength="25" autocomplete="off"><datalist id="addresses"></datalist>
+			<p id="orderNote" hidden>It needs both an amount and an address before pressing it orders anything.</p>
+		</div>
+		<hr>
+		<p id="who"></p>
+		<button id="unlink" type="button">Unlink this Stream Deck</button>
+	</div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const NAMES = { switch: "Switch", sensor: "Sensor", saved: "Saved order", train: "Train" };
+let socket, uuid, action, kind, settings = {}, items = [], asking = 0;
+
+const send = message => socket.send(JSON.stringify(message));
+const tell = payload => send({ event: "sendToPlugin", action, context: uuid, payload });
+
+function connectElgatoStreamDeckSocket(port, id, registerEvent, info, actionInfo) {
+	const about = JSON.parse(actionInfo);
+	uuid = id;
+	action = about.action;
+	kind = action.slice(action.lastIndexOf(".") + 1);
+	settings = about.payload.settings || {};
+	document.querySelectorAll("[data-for]").forEach(el => el.hidden = !el.dataset.for.split(" ").includes(kind));
+	$("idLabel").textContent = NAMES[kind] || "";
+	socket = new WebSocket("ws://127.0.0.1:" + port);
+	socket.onopen = () => {
+		send({ event: registerEvent, uuid });
+		tell({ type: "hello" });
+		// The plugin may still be loading its lists.
+		asking = setInterval(() => tell({ type: "hello" }), 1500);
+	};
+	socket.onmessage = ({ data }) => {
+		const message = JSON.parse(data);
+		if (message.event === "sendToPropertyInspector") show(message.payload);
+	};
+}
+
+function fill(select, options, chosen, none) {
+	const list = [...options];
+	if (chosen && !list.some(o => o.id === chosen)) list.unshift({ id: chosen, name: "(gone)" });
+	select.replaceChildren(new Option(options.length ? "Choose" : none, ""), ...list.map(o => new Option(o.name, o.id)));
+	select.value = chosen || "";
+}
+
+function show(message) {
+	$("error").hidden = !message.error;
+	$("error").textContent = message.error;
+	$("link").hidden = message.linked;
+	$("settings").hidden = !message.linked;
+	$("link").querySelector("button").disabled = false;
+	if (!message.linked) {
+		if (!$("address").value) $("address").value = message.address;
+		return;
+	}
+	$("code").value = "";
+	$("who").textContent = (message.player ? "Linked as " + message.player + " at " : "Linked at ") + message.address;
+	if (!message.options) return;
+	if (kind !== "stock" || message.items || !settings.stock) clearInterval(asking);
+	if (kind !== "stock") fill($("id"), message.options, settings.id, "Nothing here yet. Add it in Minecraft first.");
+	else {
+		fill($("stock"), message.options, settings.stock, "No stock lists yet. Add one in Minecraft first.");
+		$("addresses").replaceChildren(...message.addresses.map(a => new Option(a, a)));
+		if (message.items) {
+			// Two different items can share a name, like enchanted books.
+			const seen = new Map();
+			items = message.items.map(i => {
+				const n = (seen.get(i.name) || 0) + 1;
+				seen.set(i.name, n);
+				return { key: i.key, title: n > 1 ? i.name + " #" + n : i.name, name: i.name };
+			});
+			$("items").replaceChildren(...items.map(i => new Option(i.title, i.title)));
+		}
+		if (document.activeElement !== $("item")) $("item").value = items.find(i => i.key === settings.item)?.title || settings.itemName || "";
+	}
+	for (const [el, name] of [["press", "press"], ["label", "label"], ["amount", "amount"], ["to", "address"]])
+		if (document.activeElement !== $(el)) $(el).value = settings[name] || "";
+	note();
+}
+
+function note() {
+	$("orderNote").hidden = !settings.amount === !settings.address;
+}
+
+function save(change) {
+	settings = { ...settings, ...change };
+	for (const name in settings) if (!settings[name]) delete settings[name];
+	send({ event: "setSettings", context: uuid, payload: settings });
+	note();
+}
+
+$("link").onsubmit = event => {
+	event.preventDefault();
+	$("link").querySelector("button").disabled = true;
+	tell({ type: "link", address: $("address").value, code: $("code").value });
+};
+$("unlink").onclick = () => tell({ type: "unlink" });
+$("id").onchange = () => save({ id: $("id").value });
+$("stock").onchange = () => { items = []; $("item").value = ""; $("items").replaceChildren(); save({ stock: $("stock").value, item: "", itemName: "" }); };
+$("item").onchange = () => {
+	const typed = $("item").value.trim(), item = items.find(i => i.title.toLowerCase() === typed.toLowerCase());
+	$("itemNote").hidden = !typed || !!item;
+	if (item || !typed) save({ item: item?.key, itemName: item?.name });
+};
+$("press").onchange = () => save({ press: $("press").value });
+$("label").onchange = () => save({ label: $("label").value.trim() });
+$("amount").onchange = () => save({ amount: $("amount").validity.valid ? $("amount").value : "" });
+$("to").onchange = () => save({ address: $("to").value.trim() });
+</script>
+</body>
+</html>

@@ -1,0 +1,108 @@
+{
+	"$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+	"UUID": "com.krazyphish.offsite",
+	"Name": "Create: Off-Site",
+	"Version": "1.0.0.0",
+	"Author": "Krazyphish",
+	"Description": "Control your Create machines from your Stream Deck. Needs the Create: Off-Site mod on the Minecraft server.",
+	"URL": "https://github.com/Krazyphishify/create-offsite",
+	"Icon": "imgs/plugin",
+	"Category": "Create: Off-Site",
+	"CategoryIcon": "imgs/category",
+	"CodePath": "plugin.js",
+	"PropertyInspectorPath": "ui/inspector.html",
+	"SDKVersion": 2,
+	"Software": {
+		"MinimumVersion": "7.1"
+	},
+	"Nodejs": {
+		"Version": "24"
+	},
+	"OS": [
+		{
+			"Platform": "windows",
+			"MinimumVersion": "10"
+		},
+		{
+			"Platform": "mac",
+			"MinimumVersion": "12"
+		}
+	],
+	"Actions": [
+		{
+			"UUID": "com.krazyphish.offsite.switch",
+			"Name": "Switch",
+			"Tooltip": "Flips an Off-Site switch and shows whether it is on.",
+			"Icon": "imgs/switch",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"UUID": "com.krazyphish.offsite.sensor",
+			"Name": "Sensor",
+			"Tooltip": "Shows how strong a redstone signal is.",
+			"Icon": "imgs/sensor",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"UUID": "com.krazyphish.offsite.stock",
+			"Name": "Stock",
+			"Tooltip": "Shows how many of an item are in stock, and can order more.",
+			"Icon": "imgs/stock",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"UUID": "com.krazyphish.offsite.saved",
+			"Name": "Saved Order",
+			"Tooltip": "Sends a saved order.",
+			"Icon": "imgs/saved",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"UUID": "com.krazyphish.offsite.train",
+			"Name": "Train",
+			"Tooltip": "Shows where a train is, and pauses or resumes its schedule.",
+			"Icon": "imgs/train",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/key",
+					"ShowTitle": false
+				}
+			]
+		}
+	]
+}
