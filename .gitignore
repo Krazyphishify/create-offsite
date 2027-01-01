@@ -6,3 +6,4 @@ runs/
 *.iml
 bin/
 .vscode/
+__pycache__/

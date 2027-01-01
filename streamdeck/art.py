@@ -16,6 +16,8 @@ RED = ["#3a0f0f", "#7a1a16", "#d8362a", "#ff7a60", "#ffd0b8"]
 GREEN = ["#12300f", "#256b25", "#4cc04a", "#9af07c", "#e2ffc8"]
 AMBER = ["#3d2708", "#8a5a10", "#f0a820", "#ffd45c", "#fff3bc"]
 SCREEN = "#17130f"
+# Stands for see-through.
+CLEAR = (1, 2, 3)
 
 
 def rgb(c):
@@ -23,13 +25,14 @@ def rgb(c):
 
 
 class Art:
-    def __init__(self, seed=1):
-        self.p = [[rgb("#000000")] * N for _ in range(N)]
+    def __init__(self, seed=1, w=N, h=N, fill="#000000"):
+        self.w, self.h = w, h
+        self.p = [[rgb(fill)] * w for _ in range(h)]
         self.r = random.Random(seed)
 
     def set(self, x, y, c, a=1.0):
         x, y = int(x), int(y)
-        if 0 <= x < N and 0 <= y < N:
+        if 0 <= x < self.w and 0 <= y < self.h:
             c, old = rgb(c), self.p[y][x]
             self.p[y][x] = tuple(round(o + (n - o) * a) for o, n in zip(old, c))
 
@@ -76,8 +79,8 @@ class Art:
     def line(self, x0, y0, x1, y1, width, shade):
         """shade(across from -1 to 1, along from 0 to 1) gives the colour."""
         length = math.hypot(x1 - x0, y1 - y0)
-        for y in range(N):
-            for x in range(N):
+        for y in range(self.h):
+            for x in range(self.w):
                 t = ((x - x0) * (x1 - x0) + (y - y0) * (y1 - y0)) / length ** 2
                 side = ((x - x0) * (y1 - y0) - (y - y0) * (x1 - x0)) / length / (width / 2)
                 if 0 <= t <= 1 and abs(side) <= 1:
@@ -285,6 +288,23 @@ def saved(sent):
     a.save("saved-sent" if sent else "saved")
 
 
+def engine():
+    loco = Art(12, fill=CLEAR)
+    loco.box(14, 38, 35, 45, IRON, 3), loco.rect(14, 41, 35, 41, BRASS[3]), loco.rect(20, 38, 20, 45, BRASS[2]), loco.rect(27, 38, 27, 45, BRASS[2])
+    loco.box(15, 34, 18, 37, IRON, 2), loco.rect(14, 33, 19, 34, IRON[4])
+    loco.disc(24, 36.5, 2.4, lambda x, y: BRASS[4 if x + y < 60 else 2], when=lambda x, y: y < 38)
+    loco.box(36, 32, 48, 46, ["#3c0f0d", "#5e1a15", "#8a2a20", "#b04030", "#d06a50", "#f09a78"], 2)
+    loco.rect(34, 30, 50, 31, IRON[3]), loco.rect(34, 30, 50, 30, IRON[5])
+    loco.rect(39, 35, 45, 39, "#ffd98a"), loco.rect(39, 35, 45, 35, "#fff3c8"), loco.rect(42, 35, 42, 39, "#5e1a15")
+    loco.rect(12, 46, 49, 47, IRON[1])
+    loco.line(8, 49.5, 13, 45, 3, lambda s, t: BRASS[3])
+    loco.disc(12.5, 41, 1.6, "#fff0b8")
+    for x in (18, 27, 36, 45):
+        loco.disc(x, 47, 3.4, "#120d0a"), loco.disc(x, 47, 2.6, lambda px, py: STONE[4 if px + py < x + 46 else 2]), loco.disc(x, 47, 1, "#7b2f22")
+    loco.rect(18, 47, 45, 47, BRASS[4])
+    return loco
+
+
 def train(signal):
     a = Art(11)
     a.casing()
@@ -303,24 +323,10 @@ def train(signal):
         for x, y, r in ((15, 34, 2.6), (20, 31, 3.2), (27, 30.5, 2.6)) if signal == "go" else ((13, 32, 2), ):
             a.disc(x + 1, y + 1, r, "#8b9698", .7), a.disc(x, y, r, "#dfe6e4", .85)
     tilt = (lambda x: round((x - 30) * .16)) if signal == "off" else lambda x: 0
-    loco = Art(12)
-    blank = (1, 2, 3)
-    loco.p = [[blank] * N for _ in range(N)]
-    loco.box(14, 38, 35, 45, IRON, 3), loco.rect(14, 41, 35, 41, BRASS[3]), loco.rect(20, 38, 20, 45, BRASS[2]), loco.rect(27, 38, 27, 45, BRASS[2])
-    loco.box(15, 34, 18, 37, IRON, 2), loco.rect(14, 33, 19, 34, IRON[4])
-    loco.disc(24, 36.5, 2.4, lambda x, y: BRASS[4 if x + y < 60 else 2], when=lambda x, y: y < 38)
-    loco.box(36, 32, 48, 46, ["#3c0f0d", "#5e1a15", "#8a2a20", "#b04030", "#d06a50", "#f09a78"], 2)
-    loco.rect(34, 30, 50, 31, IRON[3]), loco.rect(34, 30, 50, 30, IRON[5])
-    loco.rect(39, 35, 45, 39, "#ffd98a"), loco.rect(39, 35, 45, 35, "#fff3c8"), loco.rect(42, 35, 42, 39, "#5e1a15")
-    loco.rect(12, 46, 49, 47, IRON[1])
-    loco.line(8, 49.5, 13, 45, 3, lambda s, t: BRASS[3])
-    loco.disc(12.5, 41, 1.6, "#fff0b8")
-    for x in (18, 27, 36, 45):
-        loco.disc(x, 47, 3.4, "#120d0a"), loco.disc(x, 47, 2.6, lambda px, py: STONE[4 if px + py < x + 46 else 2]), loco.disc(x, 47, 1, "#7b2f22")
-    loco.rect(18, 47, 45, 47, BRASS[4])
+    loco = engine()
     for y in range(N):
         for x in range(N):
-            if loco.p[y][x] != blank:
+            if loco.p[y][x] != CLEAR:
                 a.set(x, y + tilt(x), loco.p[y][x])
     a.rect(58, 36, 59, 49, "#24282d")
     ramp = {"go": GREEN, "wait": AMBER, "stop": RED, "off": RED, "idle": STONE}[signal]

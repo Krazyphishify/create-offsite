@@ -4,6 +4,8 @@ Control your [Create](https://modrinth.com/mod/create) factory from your real ph
 
 ![The Off-Site Link in hand](docs/in-hand.png)
 
+![The phone page: switches, stock and trains](docs/phone.png)
+
 - **Switches:** turn anything on a Redstone Link on or off.
 - **Stock:** see and search everything in a Create stock network, with item pictures.
 - **Low-stock warnings:** set a minimum for an item, and the page flags it when you drop below. Phones can get a notification too.
